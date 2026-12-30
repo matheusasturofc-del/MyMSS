@@ -67,3 +67,5 @@ npm run test:e2e    # tela no navegador (precisa do Playwright)
 ```
 
 Código: `server/wa.js` (ligação com o WhatsApp), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build) e `android/` (aplicativo).
+
+[Política de privacidade](https://github.com/matheusasturofc-del/MyMSS/blob/HEAD/PRIVACIDADE.md)
