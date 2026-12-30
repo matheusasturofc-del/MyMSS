@@ -19,7 +19,10 @@ main() {
   rm -rf "$tmp"
   echo "3/3 Instalando as peças..."
   cd "$dir"
-  npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+  npm ci --omit=dev --ignore-scripts --no-audit --no-fund --no-update-notifier
+  if ! node --input-type=module -e 'for (const m of ["sharp", "baileys", "web-push", "ws", "express", "qrcode"]) await import(m)'; then
+    echo; echo "Alguma peça não abriu neste celular. Mande um print desta tela."; exit 1
+  fi
   cat > "$PREFIX/bin/mymss" <<FIM
 #!$PREFIX/bin/sh
 if [ "\$1" = atualizar ]; then exec bash "$dir/android.sh"; fi
