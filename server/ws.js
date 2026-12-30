@@ -20,7 +20,7 @@ export function attachWs(server, allowed) {
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     // Só a própria tela do MyMSS pode abrir esta conexão.
-    if (req.url !== '/ws' || !allowed(req.headers.host) || req.headers.origin !== `http://${req.headers.host}`) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    if (req.url !== '/ws' || !allowed(req) || req.headers.origin !== `http://${req.headers.host}`) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     wss.handleUpgrade(req, socket, head, (ws) => {
       const conn = { ws, active: false };
       conns.add(conn);

@@ -2,7 +2,7 @@
   "name": "mymss",
   "version": "2.0.0",
   "private": true,
-  "description": "Seu WhatsApp no computador, conectado por QR code.",
+  "description": "Seu WhatsApp do seu jeito, conectado por QR code ou número.",
   "type": "module",
   "engines": {
     "node": ">=22.13"
@@ -19,6 +19,7 @@
     "libphonenumber-js": "^1.13.19",
     "qrcode": "^1.5.4",
     "sharp": "^0.35.6",
+    "web-push": "^4.0.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {

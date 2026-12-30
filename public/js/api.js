@@ -5,7 +5,7 @@ export async function req(method, path, body) {
   try {
     r = await fetch('/api' + path, { method, headers: { 'x-mss': '1', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
   } catch {
-    throw Object.assign(new Error('O MyMSS foi fechado no computador. Abra de novo para continuar.'), { offline: true });
+    throw Object.assign(new Error('O MyMSS está fechado. Abra de novo para continuar.'), { offline: true });
   }
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && state.me) { location.reload(); }
@@ -31,7 +31,7 @@ export function upload(blob, name = 'arquivo', onprogress) {
     x.responseType = 'json';
     x.upload.onprogress = (e) => e.lengthComputable && onprogress?.(e.loaded / e.total);
     x.onload = () => (x.status === 200 ? ok(x.response) : no(new Error(x.response?.error || 'Falha no envio')));
-    x.onerror = () => no(Object.assign(new Error('O MyMSS foi fechado no computador.'), { offline: true }));
+    x.onerror = () => no(Object.assign(new Error('O MyMSS está fechado.'), { offline: true }));
     x.send(blob);
   });
 }

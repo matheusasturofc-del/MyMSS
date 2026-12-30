@@ -8,10 +8,19 @@ const who = Object.fromEntries(WHO);
 const item = (ic, label, sub, fn, kind) => h('button.row.item', { type: 'button', class: kind, onclick: fn }, icon(ic, 20), h('span.row-main', h('b', label), sub && h('small', sub)));
 const patch = (b, ok) => attempt(() => api.patch('/me', b), ok);
 
-async function enableNotices() {
-  if (!window.Notification) return toast('Este navegador não aceita notificações', 'bad');
-  if ((await Notification.requestPermission()) === 'granted') toast('Notificações ligadas');
-  else toast('As notificações estão bloqueadas nas permissões do navegador', 'bad');
+/** Avisos de mensagem mesmo com o navegador fechado. `ask`: a pessoa tocou no botão. */
+export async function enablePush(ask) {
+  if (!('PushManager' in window) || !('serviceWorker' in navigator)) return ask && toast('Este navegador não aceita avisos. Use o Chrome.', 'bad');
+  if (!ask && Notification.permission !== 'granted') return;
+  try {
+    if ((await Notification.requestPermission()) !== 'granted') return toast('Os avisos estão bloqueados nas permissões do navegador', 'bad');
+    const { key } = await api.get('/push');
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
+    await api.post('/push', sub.toJSON());
+    state.push = true;
+    if (ask) toast('Avisos ligados');
+  } catch { if (ask) toast('Não consegui ligar os avisos neste navegador', 'bad'); }
 }
 
 export function settingsPane() {
@@ -33,11 +42,11 @@ export function settingsPane() {
       item('check-check', 'Confirmação de leitura', p.readReceipts ? 'Ligada' : 'Desligada', () => patch({ privacy: { readReceipts: !p.readReceipts } })),
       item('ban', 'Bloqueados', null, blockedList)),
     h('section.card', h('h3', 'Aplicativo'),
-      item('bell', 'Notificações', window.Notification?.permission === 'granted' ? 'Ligadas, com o MyMSS aberto no navegador' : 'Tocar para ligar', () => enableNotices().then(() => document.dispatchEvent(new Event('repaint')))),
+      item('bell', 'Avisos de mensagem', state.push ? 'Ligados, mesmo com o navegador fechado' : 'Tocar para ligar', () => enablePush(true).then(() => document.dispatchEvent(new Event('repaint')))),
       item('message-circle', 'Sons', localStorage.sounds === 'off' ? 'Desligados' : 'Ligados', () => { localStorage.sounds = localStorage.sounds === 'off' ? 'on' : 'off'; document.dispatchEvent(new Event('repaint')); }),
       item('palette', 'Tema', { light: 'Claro', dark: 'Escuro' }[localStorage.theme] ?? 'Automático', async () => { const v = await chooseBox('Tema', [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro']], localStorage.theme || 'auto'); if (v) { localStorage.theme = v; window.applyTheme(); document.dispatchEvent(new Event('repaint')); } }),
       item('image', 'Fundo da conversa', { azul: 'Azul', verde: 'Verde', rosa: 'Rosa', liso: 'Liso' }[localStorage.wall] ?? 'Padrão', async () => { const v = await chooseBox('Fundo da conversa', [['padrao', 'Padrão'], ['azul', 'Azul'], ['verde', 'Verde'], ['rosa', 'Rosa'], ['liso', 'Liso']], localStorage.wall || 'padrao'); if (v) { localStorage.wall = v; window.applyTheme(); document.dispatchEvent(new Event('repaint')); } })),
-    h('section.card', item('log-out', 'Desconectar este computador', 'As conversas são apagadas daqui e continuam no celular', async () => { if (await confirmBox('Desconectar?', 'O MyMSS sai do seu WhatsApp e apaga as conversas deste computador. No celular nada muda.', 'Desconectar', 'danger')) { for (const k of Object.keys(localStorage)) if (/^(draft|outbox):/.test(k)) localStorage.removeItem(k); await attempt(() => api.post('/link/logout')); location.reload(); } }, 'danger')),
+    h('section.card', item('log-out', 'Desconectar o MyMSS', 'As conversas são apagadas daqui e continuam no WhatsApp', async () => { if (await confirmBox('Desconectar?', state.cloud ? 'O MyMSS sai do seu WhatsApp e manda a cópia das conversas para a lixeira do Google Drive. No WhatsApp nada muda.' : 'O MyMSS sai do seu WhatsApp e apaga as conversas daqui. No WhatsApp nada muda.', 'Desconectar', 'danger')) { for (const k of Object.keys(localStorage)) if (/^(draft|outbox):/.test(k)) localStorage.removeItem(k); await attempt(() => api.post('/link/logout')); location.reload(); } }, 'danger')),
   ];
 }
 function blockedList() {

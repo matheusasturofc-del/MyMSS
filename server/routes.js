@@ -6,10 +6,12 @@ import { Transform } from 'node:stream';
 import { normalizeMessageContent } from 'baileys';
 import express from 'express';
 import sharp from 'sharp';
+import * as cloud from './cloud.js';
 import { config } from './config.js';
 import { all, get, run } from './db.js';
 import { hub } from './hub.js';
 import { webmToOgg } from './ogg.js';
+import { publicKey, subscribe } from './push.js';
 import * as st from './store.js';
 import { fail, need, parsePhone, str, token } from './util.js';
 import * as W from './wa.js';
@@ -32,10 +34,15 @@ const intq = (v) => Math.trunc(Number(v)) || 0;
 const ok = { ok: true };
 
 /* ---------- conexão ---------- */
-api.get('/link', (req, res) => res.json({ ...W.link, me: st.myId() }));
+api.get('/link', (req, res) => res.json({ ...W.link, me: st.myId(), clientId: W.link.status === 'drive' ? cloud.clientId() : undefined }));
+api.post('/drive', (req, res) => { need(W.link.status === 'drive', 409, 'O Drive já está vinculado'); res.json({ url: cloud.authUrl(req.body ?? {}, req.socket.localPort) }); });
 api.post('/link/retry', async (req, res) => { await W.retry(); res.json(ok); });
+api.post('/link/code', async (req, res) => res.json({ code: await W.pairCode(parsePhone(req.body?.phone)) }));
 api.use((req, res, next) => (W.link.paired && st.myId() ? next() : res.status(401).json({ error: 'Conecte seu WhatsApp' })));
 api.post('/link/logout', async (req, res) => { await W.logout(); res.json(ok); });
+
+api.get('/push', (req, res) => res.json({ key: publicKey }));
+api.post('/push', (req, res) => { subscribe(req.body); res.json(ok); });
 
 api.get('/bootstrap', (req, res) => {
   const chats = st.listChats();
@@ -43,7 +50,7 @@ api.get('/bootstrap', (req, res) => {
   const contacts = st.listContacts();
   const blocked = all('SELECT id FROM people WHERE blocked=1').map((p) => p.id);
   const ids = [...chats.flatMap(st.chatPeople), ...contacts.map((c) => c.userId), ...statuses.flatMap((s) => [s.userId, ...(s.views ?? []).map((v) => v.userId)]), ...blocked, st.myId()];
-  res.json({ me: W.meView(), link: W.link.status, chats, statuses, contacts, users: st.usersView(ids), maxUpload: config.maxUpload });
+  res.json({ me: W.meView(), link: W.link.status, cloud: config.cloud, drive: cloud.problem(), chats, statuses, contacts, users: st.usersView(ids), maxUpload: config.maxUpload });
 });
 
 /* ---------- perfil ---------- */
@@ -58,6 +65,7 @@ async function changePhoto(jid, id, table, row) {
   await wa((s) => s.updateProfilePicture(jid, img));
   const name = 'avatar-' + token(9);
   fs.writeFileSync(st.mediaPath(name), img);
+  cloud.put(name);
   W.setAvatar(table, row, name);
 }
 const WHO = { all: 'all', contacts: 'contacts', none: 'none' };
@@ -144,9 +152,11 @@ api.post('/files', async (req, res) => {
   run('INSERT INTO files(id,mime,size,name,created_at) VALUES(?,?,?,?,?)', id, type, size, name, Date.now());
   res.json({ id, mime: type, size, name });
 });
+const CACHE = config.cloud ? 'no-store' : 'private, max-age=86400'; // com o Drive, nem o navegador guarda cópia
 const REMOTE = /^[ms]\d{10,16}$/;
 /** m123 = mídia de mensagem, s123 = de status, avatar-x = foto de perfil, o resto = enviado por mim. */
 async function locate(id) {
+  if (/^(avatar|fig)-[\w-]+$/.test(id)) await cloud.ensure(id);
   if (/^avatar-[\w-]+$/.test(id)) return { file: st.mediaPath(id), mime: 'image/jpeg', name: 'foto.jpg' };
   if (REMOTE.test(id)) {
     const media = get(`SELECT media FROM ${id[0] === 's' ? 'statuses' : 'messages'} WHERE id=?${id[0] === 's' ? '' : ' AND view_once=0'}`, Number(id.slice(1)))?.media;
@@ -166,7 +176,7 @@ api.get('/files/:id', async (req, res) => {
     const c = raw && normalizeMessageContent(W.decode(raw).message);
     const t = (c?.videoMessage ?? c?.ptvMessage ?? c?.imageMessage)?.jpegThumbnail;
     need(t?.length, 404, 'Sem miniatura');
-    return res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }).send(Buffer.from(t));
+    return res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': CACHE }).send(Buffer.from(t));
   }
   const f = await locate(id);
   const inline = INLINE.test(f.mime) && !('download' in req.query);
@@ -174,7 +184,7 @@ api.get('/files/:id', async (req, res) => {
     'Content-Type': inline ? f.mime : 'application/octet-stream',
     'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}`,
     'Content-Security-Policy': "default-src 'none'; sandbox",
-    'Cache-Control': 'private, max-age=86400',
+    'Cache-Control': CACHE,
   });
   res.sendFile(path.basename(f.file), { root: path.dirname(f.file), dotfiles: 'allow', cacheControl: false }, (e) => {
     if (e && !res.headersSent) res.status(404).json({ error: 'Arquivo não encontrado' });
@@ -388,6 +398,7 @@ async function compose(c, b) {
     return { content: { poll: { name, values, selectableCount: meta.multi ? 0 : 1 } } };
   }
   const f = upload(b.media);
+  if (f.sticker) await cloud.ensure(f.id);
   const file = st.filePath(f.id);
   const viewOnce = b.viewOnce === true || undefined;
   if (b.type === 'image') {
@@ -421,6 +432,7 @@ const toSticker = (file) => sharp(file, { animated: true }).resize(512, 512, { f
 async function keepLocal(id, { data, file }) {
   if (data) await fs.promises.writeFile(st.mediaPath(id), data);
   else if (file) await fs.promises.copyFile(file, st.mediaPath(id));
+  if (data || file) cloud.put(id);
 }
 const inflight = new Map();
 api.post('/chats/:id/messages', async (req, res) => {
@@ -581,10 +593,11 @@ api.put('/stickers/:id', async (req, res) => {
   const id = 'fig-' + crypto.createHash('sha256').update(data).digest('hex').slice(0, 32);
   if (req.body?.on) {
     fs.writeFileSync(st.filePath(id), data);
+    cloud.put(id);
     run('INSERT OR IGNORE INTO files(id,mime,size,name,sticker,created_at) VALUES(?,?,?,?,1,?)', id, 'image/webp', data.length, 'figurinha.webp', Date.now());
   } else {
     run('DELETE FROM files WHERE id=?', id);
-    fs.rmSync(st.filePath(id), { force: true });
+    cloud.drop(id);
   }
   res.json(ok);
 });

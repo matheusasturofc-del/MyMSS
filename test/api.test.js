@@ -11,11 +11,14 @@ import { ANA, ANA_LID, BIA, GROUP, fake, history, makeSocket, receive, stub } fr
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-'));
 const { startApp } = await import('../server/app.js');
+const { config } = await import('../server/config.js');
+const { sender } = await import('../server/push.js');
+const cookie = 'mss=' + config.key;
 let app, ws, boot;
 const events = [];
 const req = async (method, p, body, headers = {}) => {
   const raw = Buffer.isBuffer(body);
-  const r = await fetch(app.url + '/api' + p, { method, headers: { 'x-mss': '1', ...(body && !raw ? { 'content-type': 'application/json' } : {}), ...headers }, body: raw ? body : body && JSON.stringify(body) });
+  const r = await fetch(app.url + '/api' + p, { method, headers: { 'x-mss': '1', cookie, ...(body && !raw ? { 'content-type': 'application/json' } : {}), ...headers }, body: raw ? body : body && JSON.stringify(body) });
   const type = r.headers.get('content-type') ?? '';
   return { status: r.status, headers: r.headers, body: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
 };
@@ -35,6 +38,18 @@ test('mostra o QR code e só libera as conversas depois de conectar', async () =
   const l = await until(async () => { const r = (await req('GET', '/link')).body; return r.status === 'qr' && r; });
   assert.match(l.qr, /^data:image\/png/);
   assert.equal((await req('GET', '/bootstrap')).status, 401);
+  // Pelo número: o código aparece, mas nada é liberado antes de o celular confirmar.
+  const { code } = await ok('POST', '/link/code', { phone: '+5511900000001' });
+  assert.equal(code, 'ABCD1234');
+  assert.deepEqual(lastCall('requestPairingCode'), ['requestPairingCode', '5511900000001']);
+  const waiting = (await req('GET', '/link')).body;
+  assert.equal(waiting.code, code);
+  assert.equal(waiting.paired, false);
+  assert.equal((await req('GET', '/bootstrap')).status, 401);
+  fake.sock.drop(408);
+  assert.equal((await req('GET', '/link')).body.status, 'expired');
+  assert.equal((await req('GET', '/link')).body.code, null);
+  assert.equal((await ok('POST', '/link/code', { phone: '+5511900000001' })).code, code);
   fake.sock.pair();
   await until(async () => (await req('GET', '/link')).body.status === 'open');
   await history();
@@ -47,10 +62,17 @@ test('só aceita a própria tela, neste computador', async () => {
   const host = (h, p = '/api/link') => new Promise((r) => http.get(app.url + p, { headers: { host: h } }, (x) => { x.resume(); r(x.statusCode); }));
   assert.equal(await host('evil.com'), 403);
   assert.equal((await req('GET', '/bootstrap', null, { 'sec-fetch-site': 'cross-site' })).status, 403);
-  assert.equal((await fetch(app.url + '/api/link/logout', { method: 'POST' })).status, 403);
-  const bad = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: 'http://evil.com' } });
+  assert.equal((await fetch(app.url + '/api/link/logout', { method: 'POST', headers: { cookie } })).status, 403);
+  // Outro programa do mesmo aparelho, sem a chave.
+  assert.equal((await fetch(app.url + '/api/link', { headers: { 'x-mss': '1' } })).status, 403);
+  assert.equal((await fetch(app.url + '/')).status, 403);
+  const enter = await fetch(app.entry, { redirect: 'manual' });
+  assert.match(enter.headers.get('set-cookie'), /^mss=.+HttpOnly/);
+  const spy = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: app.url } });
+  assert.match(String(await new Promise((r) => spy.on('error', r))), /403/);
+  const bad = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: 'http://evil.com', cookie } });
   assert.match(String(await new Promise((r) => bad.on('error', r))), /403/);
-  ws = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: app.url } });
+  ws = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: app.url, cookie } });
   ws.on('message', (d) => events.push(JSON.parse(d)));
   await new Promise((r) => ws.on('open', r));
 });
@@ -117,6 +139,30 @@ test('não lidas: conta, marca como lida aqui e em outro aparelho', async () => 
   await ok('POST', `/chats/${c.id}/read`);
   assert.deepEqual(lastCall('readMessages')[1].map((k) => k.id), [msgs[2].key.id]);
   assert.equal((await ok('GET', `/chats/${c.id}`)).chat.unread, 0);
+});
+
+test('avisos: só com a tela fechada, sem repetir silenciada, só para serviços conhecidos', async () => {
+  const sent = [];
+  const real = sender.send;
+  sender.send = async (sub, body) => { sent.push(JSON.parse(body)); };
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: { p256dh: 'a', auth: 'b' } };
+  assert.equal((await req('POST', '/push', { ...sub, endpoint: 'https://evil.com/x' })).status, 400);
+  await ok('POST', '/push', sub);
+  const c = chatOf('+5511912345671');
+  await receive(ANA, { text: 'olha o aviso' });
+  assert.deepEqual([sent[0].title, sent[0].body, sent[0].chatId], ['Ana Souza', 'olha o aviso', c.id]);
+  ws.send(JSON.stringify({ t: 'active', on: true }));
+  await until(() => fake.calls.some((x) => x[0] === 'sendPresenceUpdate' && x[1] === 'available'));
+  await receive(ANA, { text: 'já estou vendo' });
+  ws.send(JSON.stringify({ t: 'active', on: false }));
+  await until(() => lastCall('sendPresenceUpdate')[1] === 'unavailable');
+  await ok('PATCH', `/chats/${c.id}/mine`, { mutedUntil: Date.now() + 1e6 });
+  await receive(ANA, { text: 'silenciada' });
+  assert.equal(sent.length, 1);
+  await ok('PATCH', `/chats/${c.id}/mine`, { mutedUntil: 0 });
+  await ok('POST', `/chats/${c.id}/read`);
+  sender.send = real;
+  assert.equal(fs.statSync(path.join(process.env.DATA_DIR, 'chave')).mode & 0o777, 0o600);
 });
 
 test('a mesma pessoa pelo número e pelo código interno é uma conversa só', async () => {

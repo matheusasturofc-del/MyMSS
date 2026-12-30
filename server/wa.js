@@ -5,12 +5,14 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { WAMessageStubType, downloadMediaMessage, isJidGroup, isJidStatusBroadcast, jidNormalizedUser, makeWASocket, normalizeMessageContent, proto, toNumber, useSqliteAuthState } from 'baileys';
 import QRCode from 'qrcode';
+import * as cloud from './cloud.js';
 import { config } from './config.js';
 import { all, get, run, setSetting, setting, tx } from './db.js';
 import { hub } from './hub.js';
+import { pushCall, pushMessage } from './push.js';
 import * as st from './store.js';
 import { isViewOnce, mentions, parseContent, parseStub, pollOf } from './parse.js';
-import { ApiError, fail, token } from './util.js';
+import { ApiError, fail, need, token } from './util.js';
 
 const debug = process.env.DEBUG_WA === '1';
 const quiet = () => {};
@@ -19,12 +21,14 @@ const logger = { level: debug ? 'info' : 'silent', child: () => logger, trace: q
 
 let makeSocket = makeWASocket;
 let sock = null, auth = null;
-export const link = { status: 'connecting', qr: null, notice: null, paired: false };
+export const link = { status: 'connecting', qr: null, code: null, notice: null, paired: false };
 export const profile = { privacy: {} };
 const groupCache = new Map();
 const authFile = path.join(config.dataDir, 'login.db');
-const setLink = (x) => {
-  Object.assign(link, x, { paired: !!auth?.state.creds.me?.id });
+// Ao pedir o código por número, a biblioteca já preenche `me` antes de o celular confirmar.
+const paired = () => { const c = auth?.state.creds; return !!c?.me?.id && !(c.pairingCode && !c.account && !c.signalIdentities?.length); };
+export const setLink = (x) => {
+  Object.assign(link, x, { paired: paired() }, x.status !== 'qr' && { code: null });
   hub.send('link', { status: link.status, paired: link.paired });
 };
 export const online = () => !!sock && link.status === 'open';
@@ -75,7 +79,19 @@ export async function retry() {
     sock?.connect().catch(() => {});
   }
 }
-/** Desconecta este computador e apaga dele as conversas. */
+/** Conecta por número: devolve o código que se digita no WhatsApp do próprio celular. */
+export async function pairCode(phone) {
+  need(!link.paired, 409, 'Já está conectado');
+  await retry();
+  for (let i = 0; i < 75 && link.status === 'connecting'; i++) await new Promise((r) => setTimeout(r, 200));
+  need(link.status === 'qr', 503, 'Sem conexão com o WhatsApp. Confira a internet e tente de novo.');
+  try {
+    const code = await sock.requestPairingCode(phone.slice(1));
+    if (link.status === 'qr') setLink({ code, notice: null, status: 'qr' });
+    return code;
+  } catch (e) { throw waError(e); }
+}
+/** Desconecta este aparelho e apaga dele as conversas. */
 export async function logout() {
   await sock?.logout('Desconectado pelo MyMSS').catch(() => {});
   await unlink();
@@ -108,21 +124,21 @@ async function onConnection(u) {
   if (code === 515) return; // reinício normal logo depois de ler o QR code
   if (code === 401 || code === 419) {
     await unlink();
-    link.notice = 'Este computador foi desconectado do seu WhatsApp. Leia o QR code para conectar de novo.';
+    link.notice = 'O MyMSS foi desconectado do seu WhatsApp. Conecte de novo para continuar.';
     return start();
   }
   if (code === 403) return setLink({ status: 'blocked', qr: null, notice: 'O WhatsApp recusou a conexão desta conta. Abra o WhatsApp no celular para ver se há algum aviso.' });
   if (code === 440) return setLink({ status: 'blocked', qr: null, notice: 'Esta conexão foi aberta em outro lugar. Feche a outra cópia do MyMSS e tente de novo.' });
-  if (code === 405 || code === 411) return setLink({ status: 'blocked', qr: null, notice: 'O WhatsApp não aceitou esta versão do MyMSS. Rode "npm install baileys@latest" e abra de novo.' });
-  setLink({ status: auth?.state.creds.me?.id ? 'offline' : 'expired', qr: null });
+  if (code === 405 || code === 411) return setLink({ status: 'blocked', qr: null, notice: 'O WhatsApp não aceitou esta versão do MyMSS. Atualize: no Android, digite "mymss atualizar" no Termux; no computador, "npm install baileys@latest".' });
+  setLink({ status: paired() ? 'offline' : 'expired', qr: null });
 }
 /** Garante que os dados locais são da conta conectada agora. */
 function ensureMe() {
   const me = auth?.state.creds.me;
-  if (!me?.id) return;
+  if (!me?.id || !paired()) return;
   const pn = jidNormalizedUser(me.id);
   if (setting('pn') === pn && st.myId()) return;
-  if (setting('pn')) st.wipe();
+  if (setting('pn')) st.wipe(); // outra conta
   setSetting('pn', pn);
   setSetting('me', String(st.person(me.id, me.lid)));
 }
@@ -206,13 +222,14 @@ async function fetchAvatar(kind, id) {
     if (!r.ok) return;
     name = 'avatar-' + token(9);
     fs.writeFileSync(st.mediaPath(name), Buffer.from(await r.arrayBuffer()));
+    cloud.put(name);
   }
   setAvatar(table, id, name);
 }
 export function setAvatar(table, id, name) {
   const old = get(`SELECT avatar FROM ${table} WHERE id=?`, id)?.avatar;
   run(`UPDATE ${table} SET avatar=?, checked_at=? WHERE id=?`, name, Date.now(), id);
-  if (old) fs.rmSync(st.mediaPath(old), { force: true });
+  if (old) st.dropMedia(old);
   if (old === name) return;
   if (table === 'chats') st.announceChat(id);
   else { st.announceUser(id); if (id === st.myId()) announceMe(); }
@@ -448,6 +465,7 @@ function announceIngested(list, notify) {
     if (!row) continue;
     const message = st.messageView(row);
     hub.send('message', { message, users: st.usersView(st.msgPeople([message])), unread: st.getChat(row.chat_id).unread, notify });
+    if (notify) pushMessage(message);
   }
 }
 
@@ -562,6 +580,7 @@ function onCall(c) {
     const userId = st.person(c.callerPn, c.from);
     calls.set(c.id, { callId: c.id, from: c.from });
     hub.send('call', { callId: c.id, video: !!c.isVideo, group: !!c.isGroup, userId, users: st.usersView([userId]) });
+    pushCall(userId, c.isVideo);
   } else if (['timeout', 'reject', 'accept', 'terminate'].includes(c.status) && calls.delete(c.id)) hub.send('call:end', { callId: c.id });
 }
 export async function rejectCall(id) {
@@ -594,8 +613,8 @@ export async function deliver(c, content, options = {}, clientId = token()) {
 const loading = new Map();
 export function ensureMedia(id) {
   const file = st.mediaPath(id);
-  if (fs.existsSync(file)) return Promise.resolve(file);
-  if (!loading.has(id)) loading.set(id, download(id, file).finally(() => loading.delete(id)));
+  if (fs.existsSync(file)) return cloud.ensure(id).then(() => file);
+  if (!loading.has(id)) loading.set(id, cloud.ensure(id).then((has) => (has ? file : download(id, file))).finally(() => loading.delete(id)));
   return loading.get(id);
 }
 export const rawOf = (id) => get(`SELECT raw FROM ${id[0] === 's' ? 'statuses' : 'messages'} WHERE id=?`, Number(id.slice(1)))?.raw;
@@ -606,6 +625,7 @@ async function download(id, file) {
     const stream = await downloadMediaMessage(decode(raw), 'stream', {}, { logger, reuploadRequest: (m) => wa().updateMediaMessage(m) });
     await pipeline(stream, fs.createWriteStream(tmp));
     fs.renameSync(tmp, file);
+    cloud.put(id);
     return file;
   } catch (e) {
     fs.rmSync(tmp, { force: true });

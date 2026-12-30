@@ -181,3 +181,4 @@ dialog.viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none;
   .search, input, textarea, select { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: .01s !important; transition: none !important; } }
+.pair-code { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 16px 8px; margin-top: 16px; border-radius: 14px; background: var(--mine); color: var(--ink); font-size: clamp(26px, 8vw, 36px); font-weight: 700; letter-spacing: .06em; }

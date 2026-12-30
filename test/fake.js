@@ -40,10 +40,11 @@ export function makeSocket(config) {
   const sock = {
     config, emit,
     ev: { process: (fn) => ev.on('event', fn) },
-    connect: async () => { emit('connection.update', { connection: 'connecting' }); creds.me ? sock.open() : emit('connection.update', { qr: 'qr-de-teste-' + ++n }); },
-    pair() { creds.me = { id: ME.replace('@', ':7@'), lid: ME_LID, name: 'Pessoa Teste' }; emit('connection.update', { isNewLogin: true }); emit('creds.update', { me: creds.me }); sock.open(); },
+    connect: async () => { emit('connection.update', { connection: 'connecting' }); creds.account ? sock.open() : emit('connection.update', { qr: 'qr-de-teste-' + ++n }); },
+    pair() { creds.me = { id: ME.replace('@', ':7@'), lid: ME_LID, name: 'Pessoa Teste' }; creds.account = {}; emit('connection.update', { isNewLogin: true }); emit('creds.update', { me: creds.me }); sock.open(); },
     open: () => emit('connection.update', { connection: 'open' }),
     drop: (statusCode) => emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode } } } }),
+    async requestPairingCode(phone) { fake.calls.push(['requestPairingCode', phone]); if (fake.fail) throw fake.fail; creds.pairingCode = 'ABCD1234'; creds.me = { id: phone + '@s.whatsapp.net', name: '~' }; emit('creds.update', creds); return creds.pairingCode; },
     destroy: async () => {}, logout: log('logout'),
     async sendMessage(jid, content, options = {}) {
       fake.calls.push(['sendMessage', jid, content, options]);

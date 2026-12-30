@@ -1,4 +1,4 @@
-// Janelas do MyMSS abertas neste computador.
+// Janelas do MyMSS abertas neste aparelho.
 export const conns = new Set();
 export const hub = {
   send(t, data = {}) {

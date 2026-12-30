@@ -5,7 +5,7 @@ import { sounds, toast, uid } from './util.js';
 
 export async function load() {
   const b = await api.get('/bootstrap');
-  Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, maxUpload: b.maxUpload, link: b.link });
+  Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, maxUpload: b.maxUpload, link: b.link, cloud: b.cloud, drive: b.drive });
   putUsers(b.users);
   const open = state.chats.get(state.chatId);
   state.chats = new Map(b.chats.map((c) => [c.id, c]));
@@ -55,10 +55,6 @@ async function incoming(m, notify, unread) {
     if (t?.has(m.senderId)) { clearTimeout(t.get(m.senderId).timer); t.delete(m.senderId); emit('typing', m.chatId); }
     if (!isMuted(chat) || m.meta.mentions?.includes(state.me.id)) {
       if (!viewing(m.chatId)) sounds.message();
-      if (document.visibilityState === 'hidden' && window.Notification?.permission === 'granted') {
-        const n = new Notification(chatTitle(chat), { body: (chat.type === 'group' ? nameOf(m.senderId) + ': ' : '') + snippet(m).filter((x) => typeof x === 'string').join(' '), icon: '/icon-192.png', tag: `chat-${chat.id}` });
-        n.onclick = () => { window.focus(); document.dispatchEvent(new CustomEvent('open-chat', { detail: chat.id })); n.close(); };
-      }
     }
   }
   markRead(chat);
@@ -125,6 +121,7 @@ export function typingText(chat) {
 
 // Muita coisa chegou de uma vez (histórico, por exemplo): recarrega tudo.
 on('ws:sync', async () => { await load().catch(() => {}); emit('online'); });
+on('ws:drive', ({ problem }) => { state.drive = problem; emit('link'); });
 on('ws:history', (d) => emit('history', d));
 on('ws:link', ({ status, paired }) => {
   if (!paired) return location.reload();

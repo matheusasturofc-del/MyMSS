@@ -24,7 +24,7 @@ async function open(opts) {
   p.setDefaultTimeout(8000);
   p.on('pageerror', (e) => errors.push(e.stack));
   p.on('console', (m) => m.type() === 'error' && !/status of (401|503)/.test(m.text()) && errors.push(m.text()));
-  await p.goto(app.url);
+  await p.goto(app.entry);
   return p;
 }
 const say = async (p, text) => { await p.getByRole('textbox', { name: 'Mensagem', exact: true }).fill(text); await p.getByRole('button', { name: 'Enviar', exact: true }).click(); };
@@ -143,17 +143,17 @@ try {
   await step('ligação, status e ajustes', async () => {
     const call = { id: 'C9', from: ANA, chatId: ANA, date: new Date(), isVideo: false, offline: false };
     fake.sock.emit('call', [{ ...call, status: 'offer' }]);
-    await p.getByText('Atenda no celular.').waitFor();
+    await p.getByText('Atenda no WhatsApp.').waitFor();
     await shot(p, '4-ligacao');
     fake.sock.emit('call', [{ ...call, status: 'terminate' }]);
-    await p.getByText('Atenda no celular.').waitFor({ state: 'detached' });
+    await p.getByText('Atenda no WhatsApp.').waitFor({ state: 'detached' });
     await p.getByRole('button', { name: 'Status', exact: true }).click();
     await receive(ANA, { text: 'Bom dia!' }, { chat: 'status@broadcast', backgroundColor: '#8a3ffc', font: 0 });
     await p.locator('.row', { hasText: 'Ana Souza' }).click();
     await p.locator('.st-text', { hasText: 'Bom dia!' }).waitFor();
     await p.getByRole('button', { name: 'Fechar' }).click();
     await p.getByRole('button', { name: 'Ajustes' }).click();
-    await p.getByRole('button', { name: /Desconectar este computador/ }).waitFor();
+    await p.getByRole('button', { name: /Desconectar o MyMSS/ }).waitFor();
     await shot(p, '5-ajustes');
   });
   await step('sem internet: a mensagem espera e sai sozinha', async () => {
@@ -166,6 +166,19 @@ try {
     fake.sock.open();
     await msg(p, 'escrita na queda').locator('.tick.sent').waitFor();
     assert.equal(fake.sent.filter((m) => JSON.stringify(m.message).includes('escrita na queda')).length, 1);
+  });
+  await step('conectar por número no próprio celular', async () => {
+    fake.sock.drop(401);
+    const { deviceScaleFactor, ...phone } = devices['Pixel 7'];
+    const m = await open(phone);
+    await m.getByLabel('Número com DDD').pressSequentially('11900000001');
+    await m.waitForTimeout(1500); // a consulta periódica não pode apagar o que foi digitado
+    await m.getByRole('button', { name: 'Receber código' }).click();
+    await m.getByRole('button', { name: 'ABCD-1234' }).waitFor();
+    await shot(m, '7-codigo');
+    fake.sock.pair();
+    await m.locator('.nav').waitFor();
+    await m.close();
   });
   await step('tela de celular e tema escuro', async () => {
     const { deviceScaleFactor, ...phone } = devices['Pixel 7'];

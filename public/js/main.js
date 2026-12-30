@@ -7,7 +7,7 @@ import { clearChat, currentChat, openChat } from './chat.js';
 import { infoPane } from './info.js';
 import { joinInvite, muteMenu, newChat, openPhone, contactDialog } from './dialogs.js';
 import { statusGroups, statusPane, textStatus } from './status.js';
-import { settingsPane } from './settings.js';
+import { enablePush, settingsPane } from './settings.js';
 import './calls.js';
 
 const root = document.getElementById('app');
@@ -200,7 +200,7 @@ on('closed', (id) => { if (state.chatId === id) { if (history.state?.chat) histo
 let offTimer;
 function paintOffline() {
   clearTimeout(offTimer);
-  const text = !state.connected ? 'O MyMSS foi fechado no computador. Abra de novo para continuar.' : state.link === 'open' ? '' : state.link === 'blocked' ? 'O WhatsApp desconectou este computador.' : 'Sem conexão com o WhatsApp. Tentando reconectar…';
+  const text = !state.connected ? 'O MyMSS está fechado. Abra de novo para continuar.' : state.link === 'open' ? state.drive ?? '' : state.link === 'blocked' ? 'O WhatsApp desconectou o MyMSS.' : 'Sem conexão com o WhatsApp. Tentando reconectar…';
   if (!text) { offline.hidden = true; return; }
   offTimer = setTimeout(() => { offline.hidden = false; offline.replaceChildren(text, state.connected && ['offline', 'blocked'].includes(state.link) ? h('button.link', { type: 'button', onclick: () => attempt(() => api.post('/link/retry')) }, 'Tentar agora') : ''); }, 2500);
 }
@@ -209,7 +209,7 @@ let syncTimer;
 on('history', ({ progress }) => {
   clearTimeout(syncTimer);
   syncing.hidden = progress === 100;
-  syncing.textContent = `Trazendo suas conversas do celular${progress ? ` (${progress}%)` : ''}…`;
+  syncing.textContent = `Trazendo suas conversas do WhatsApp${progress ? ` (${progress}%)` : ''}…`;
   syncTimer = setTimeout(() => (syncing.hidden = true), 20000);
 });
 
@@ -236,5 +236,16 @@ async function boot() {
   apply();
   paintPane();
   connect();
+  followHash();
+  enablePush(false);
 }
+function followHash() {
+  const id = Number(new URLSearchParams(location.hash.slice(1)).get('chat'));
+  if (!id) return;
+  history.replaceState(null, '', '/');
+  openById(id);
+}
+addEventListener('hashchange', () => state.me && followHash());
+navigator.serviceWorker?.register('/sw.js').catch(() => {});
+navigator.serviceWorker?.addEventListener('message', (e) => e.data?.open && openById(e.data.open));
 boot();

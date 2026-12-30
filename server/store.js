@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isJidGroup, isLidUser, isPnUser, jidDecode, jidNormalizedUser } from 'baileys';
+import * as cloud from './cloud.js';
 import { config } from './config.js';
 import { all, get, run, setting, tx } from './db.js';
 import { hub } from './hub.js';
@@ -166,9 +167,9 @@ export function freeId(table, ms) {
 }
 
 /* ---------- arquivos em disco ---------- */
-export const mediaPath = (id) => path.join(config.dataDir, 'media', id);
-export const filePath = (id) => path.join(config.dataDir, 'files', id);
-const dropMedia = (id) => fs.rmSync(mediaPath(id), { force: true });
+export const mediaPath = (id) => path.join(config.filesRoot, 'media', id);
+export const filePath = (id) => path.join(config.filesRoot, 'files', id);
+export const dropMedia = (id) => cloud.drop(id);
 
 export function markDeleted(m) {
   tx(() => {
@@ -226,15 +227,16 @@ export function sweep() {
   const old = all('SELECT id, wid, chat_id FROM messages WHERE expires_at<=? AND starred=0', now);
   if (old.length) removeMessages(old);
   for (const s of all('SELECT * FROM statuses WHERE expires_at<=?', now)) dropStatus(s);
-  for (const f of all('SELECT id FROM files WHERE sticker=0 AND created_at<?', now - 864e5)) {
+  for (const f of all('SELECT id FROM files WHERE sticker=0 AND created_at<?', now - (config.cloud ? 36e5 : 864e5))) {
     run('DELETE FROM files WHERE id=?', f.id);
     fs.rmSync(filePath(f.id), { force: true });
   }
 }
-/** Apaga deste computador tudo o que veio da conta. */
+/** Apaga deste aparelho tudo o que veio da conta. */
 export function wipe() {
   tx(() => { for (const t of ['messages', 'chats', 'members', 'people', 'reactions', 'votes', 'receipts', 'statuses', 'files', 'settings']) run(`DELETE FROM ${t}`); });
   presence.clear();
-  for (const d of ['files', 'media']) for (const f of fs.readdirSync(path.join(config.dataDir, d))) fs.rmSync(path.join(config.dataDir, d, f), { force: true });
+  cloud.clear();
+  for (const d of ['files', 'media']) for (const f of fs.readdirSync(path.join(config.filesRoot, d))) fs.rmSync(path.join(config.filesRoot, d, f), { force: true });
 }
 export const digits = (jid) => jidDecode(jid)?.user;

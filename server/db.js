@@ -2,14 +2,16 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { config } from './config.js';
 
-export const db = new DatabaseSync(path.join(config.dataDir, 'whatsapp.db'));
+export const db = new DatabaseSync(config.cloud ? ':memory:' : path.join(config.dataDir, 'whatsapp.db'));
 db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, keys TEXT NOT NULL);
 -- O WhatsApp identifica a mesma pessoa pelo número (pn) e por um código interno (lid).
 CREATE TABLE IF NOT EXISTS people(
   id INTEGER PRIMARY KEY AUTOINCREMENT, pn TEXT UNIQUE, lid TEXT UNIQUE,
