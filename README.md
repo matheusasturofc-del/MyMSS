@@ -1,54 +1,52 @@
 # MyMSS
 
-Mensageiro completo que usa o **número de telefone completo** (país + DDD + número) como identidade. Funciona no navegador e pode ser instalado no celular e no computador (PWA).
+Seu WhatsApp no computador, com outra cara. Só você instala: para as outras pessoas, você continua aparecendo no WhatsApp de sempre, com o seu número. É grátis e roda no seu próprio computador.
 
-## Rodar
+> **Leia antes:** isto usa a [Baileys](https://github.com/WhiskeySockets/Baileys), uma biblioteca **não oficial**. Usar clientes não oficiais vai contra os termos do WhatsApp, e **seu número pode ser bloqueado**. Se ele for importante, teste antes com outro chip. Não use para mensagens em massa.
 
-Precisa do Node 22.13 ou mais novo.
+## Como usar
 
-```bash
-npm install
-npm start          # http://localhost:3000
-```
+1. Instale o [Node.js](https://nodejs.org) (versão LTS, 22.13 ou mais nova).
+2. Baixe esta pasta para o computador.
+3. Abra com dois cliques: `iniciar-windows.bat` no Windows ou `iniciar-mac-linux.command` no Mac. No terminal: `npm install` e `npm start`.
+4. No celular: WhatsApp → **Aparelhos conectados** → **Conectar um aparelho** → aponte para o QR code da tela.
 
-Sem configuração, o app roda em **modo de teste**: o código de acesso aparece na tela, sem SMS. Para conversar consigo mesmo, abra uma janela normal e uma anônima com dois números.
+Depois disso é só abrir de novo: não precisa ler o código outra vez. Deixe a janela preta aberta enquanto usa.
 
-## O que tem
+## O que funciona
 
-- **Conta:** código por SMS, PIN em duas etapas, vários aparelhos, troca de número, exclusão da conta
-- **Conversas:** texto formatado, emojis, figurinhas, fotos, vídeos, documentos, áudio de voz (velocidade 1×/1,5×/2×), localização, contatos, enquetes, visualização única
-- **Mensagens:** ✓ enviada, ✓✓ entregue, ✓✓ azul lida, digitando/gravando, responder, reagir, encaminhar, editar (15 min), apagar para todos (60 h), favoritar, fixar, temporárias, busca, fila offline
-- **Grupos:** admins, permissões, link de convite, menções, até 1024 pessoas
-- **Chamadas:** voz e vídeo, individuais e em grupo (até 8), compartilhamento de tela
-- **Status** de 24 horas com visualizações e respostas
-- **Organização:** fixar, arquivar, silenciar, não lidas, exportar, importar contatos (.vcf ou agenda do Android)
-- **Privacidade:** visto por último, foto, recado, grupos, confirmação de leitura, bloqueio
-- Notificações push, tema claro/escuro, fundos
+- Texto, fotos, vídeos, áudio de voz, documentos, figurinhas, localização, contatos e enquetes
+- ✓✓, digitando, online, responder, reagir, encaminhar, editar, apagar para todos, favoritar, fixar, temporárias
+- Grupos: criar, membros, admins, permissões, link de convite, menções
+- Status: ver, responder e publicar
+- Arquivar, silenciar, buscar, exportar, bloquear, contatos, privacidade, tema claro e escuro
+- O que você escreve sem internet sai sozinho quando a conexão volta
 
-## Colocar no ar
+## O que não funciona
 
-Copie `.env.example` para `.env` e preencha:
+- **Ligações:** o MyMSS avisa quem está ligando e deixa recusar, mas atender e ligar é só no celular.
+- **Visualização única recebida:** abre só no celular.
+- **Conversas antigas:** vem o que o WhatsApp manda ao conectar. O botão no topo da conversa pede mais ao celular.
+- **Canais e comunidades** não aparecem.
+- GIFs e vídeos que não são MP4 vão como documento.
+- O WhatsApp precisa continuar instalado no celular. Com ele muito tempo sem internet, o computador é desconectado.
+- Notificações só com o MyMSS aberto no navegador.
 
-1. **HTTPS** é obrigatório para microfone, câmera e notificações. Use um proxy como o Caddy (`seu-dominio.com { reverse_proxy localhost:3000 }`) e defina `NODE_ENV=production`, `PUBLIC_URL` e `TRUST_PROXY=1`.
-2. **SMS:** `SMS_PROVIDER=twilio` e as três variáveis `TWILIO_*`. Nunca publique com `screen`: qualquer um entraria com qualquer número.
-3. **TURN:** sem um servidor TURN (ex.: coturn), parte das chamadas em 4G e redes de empresa não conecta.
-4. **Backup** da pasta `data/`: banco, arquivos e chaves das notificações.
+## Seus dados
 
-Rode **um único processo**: presença e chamadas ficam em memória.
+Conversas e a chave de acesso à sua conta ficam na pasta `data/`. **Não mande essa pasta para ninguém:** quem tiver uma cópia entra no seu WhatsApp. O MyMSS só abre neste computador (`localhost`), mas qualquer pessoa que use o seu usuário nele consegue ler as conversas.
 
-## Limites
+Para sair: Ajustes → **Desconectar este computador**. Ou, pelo celular, em Aparelhos conectados.
 
-- **Não há criptografia de ponta a ponta.** Quem administra o servidor consegue ler as mensagens. As chamadas são criptografadas entre os aparelhos pelo WebRTC.
-- Não conversa com contas do WhatsApp: todos precisam entrar no MyMSS.
-- Não tem canais, comunidades, listas de transmissão, pagamentos, localização em tempo real nem prévia de links.
-- Com o app fechado, a chamada chega como notificação, não como tela de ligação.
+## Se parar de conectar
+
+O WhatsApp muda de tempos em tempos. Atualize com `npm install baileys@latest` e abra de novo. Para ver detalhes do erro, rode com `DEBUG_WA=1` (a saída pode conter dados das suas conversas).
 
 ## Testes
 
 ```bash
-npm test                      # API e WebSocket
-npm run test:e2e              # navegador (precisa do Playwright)
-node test/e2e.mjs chamadas    # um cenário: conversa, chamadas ou grupo
+npm test            # servidor, com um WhatsApp de mentira
+npm run test:e2e    # tela no navegador (precisa do Playwright)
 ```
 
-Código: `server/` (Express, WebSocket, SQLite) e `public/` (JavaScript puro, sem etapa de build).
+Código: `server/wa.js` (ligação com o WhatsApp), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build).

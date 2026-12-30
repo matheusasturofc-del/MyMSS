@@ -1,4 +1,4 @@
-import { attempt, chooseBox, copy, countryOf, dialog, fmtPhone, h, icon, norm, phoneInput, pickFiles, plural, resizeImage, toE164, toast } from './util.js';
+import { attempt, chooseBox, countryOf, dialog, fmtPhone, h, icon, norm, phoneInput, pickFiles, plural, resizeImage, toast } from './util.js';
 import { api, upload } from './api.js';
 import { avatar, chatAvatar, chatTitle, nameOf, state, user, userAvatar } from './store.js';
 import { openDirect, putChat } from './sync.js';
@@ -8,17 +8,9 @@ export const go = (chatId) => document.dispatchEvent(new CustomEvent('open-chat'
 export async function openPhone(phone) {
   const r = await attempt(() => api.get('/lookup?phone=' + encodeURIComponent(phone)));
   if (!r) return;
-  if (r.user) return go((await openDirect({ phone: r.phone })).id);
-  inviteBox(r.phone);
+  if (r.user) return go((await openDirect({ userId: r.user.id })).id);
+  dialog('Número sem WhatsApp', h('p', h('b', fmtPhone(r.phone)), ' não tem WhatsApp. Confira se o número está completo e correto.'), { cls: 'small', actions: [{ label: 'Entendi', kind: 'primary' }] });
 }
-function inviteBox(phone) {
-  const text = `Estou usando o MyMSS para conversar. Entre com o seu número: ${location.origin}`;
-  dialog('Ainda não está no MyMSS', [h('p', h('b', fmtPhone(phone)), ' ainda não tem conta. Mande um convite para vocês conversarem.')], { cls: 'small', actions: [
-    { label: 'Copiar convite', run: () => copy(text) },
-    ...(navigator.share ? [{ label: 'Convidar', kind: 'primary', run: () => attempt(() => navigator.share({ text })) }] : []),
-  ] });
-}
-
 export function contactDialog({ name = '', phone = '', fixed = false } = {}) {
   const n = h('input', { value: name, maxLength: 100, autocomplete: 'off', placeholder: 'Nome do contato' });
   const p = phoneInput({ value: phone, country: (phone && countryOf(phone)) || countryOf(state.me.phone) });
@@ -28,31 +20,8 @@ export function contactDialog({ name = '', phone = '', fixed = false } = {}) {
     if (!num) return toast('Digite o número completo, com DDD', 'bad'), false;
     const r = await attempt(() => api.post('/contacts', { phone: num, name: n.value }), 'Contato salvo');
     if (!r) return false;
-    if (!fixed && !r.saved[0].userId) setTimeout(() => inviteBox(num));
   } }] });
   if (!fixed) n.focus();
-}
-
-/** Importa da agenda do celular (Android/Chrome) ou de um arquivo .vcf. */
-export async function importContacts() {
-  const country = countryOf(state.me.phone);
-  let list = [];
-  if (navigator.contacts?.select) {
-    const r = await attempt(() => navigator.contacts.select(['name', 'tel'], { multiple: true }));
-    list = (r || []).flatMap((c) => (c.tel ?? []).map((t) => ({ name: c.name?.[0], phone: t })));
-  } else {
-    const [f] = await pickFiles({ accept: '.vcf,text/vcard' });
-    if (!f) return;
-    for (const card of (await f.text()).replace(/\r?\n[ \t]/g, '').split(/BEGIN:VCARD/i)) {
-      const name = /^FN[^:\n]*:(.+)$/im.exec(card)?.[1]?.trim();
-      for (const t of card.matchAll(/^(?:item\d+\.)?TEL[^:\n]*:(?:tel:)?(.+)$/gim)) list.push({ name, phone: t[1].trim() });
-    }
-  }
-  if (!list.length) return;
-  const ok = list.map((c) => ({ name: (c.name || '').slice(0, 100), phone: toE164(c.phone, country) })).filter((c) => c.phone);
-  if (!ok.length) return toast('Nenhum número completo encontrado', 'bad');
-  for (let i = 0; i < ok.length; i += 1000) if (!(await attempt(() => api.post('/contacts', { contacts: ok.slice(i, i + 1000) })))) return;
-  toast(`${plural(ok.length, 'contato importado', 'contatos importados')}${list.length > ok.length ? `; ${list.length - ok.length} sem número completo` : ''}`);
 }
 
 /** Escolhe contatos. `all` inclui quem não está no app. Resolve para lista ou null. */
@@ -112,14 +81,14 @@ export function newChat() {
     const p = phoneInput({ country: countryOf(state.me.phone) });
     const act = (ic, label, fn) => h('button.row.act', { type: 'button', onclick: () => { close(); fn(); } }, h('span.act-ic', icon(ic)), label);
     const list = h('div');
-    const paint = (q = '') => list.replaceChildren(...state.contacts.filter((c) => norm(c.name).includes(norm(q)) || c.phone.includes(q.replace(/\D/g, '') || '#')).map((c) => h('button.row', { type: 'button', onclick: () => { close(); openPhone(c.phone); } }, c.userId ? userAvatar(c.userId, 42) : avatar(null, c.name, 3, 42), h('span.row-main', h('b', c.name), h('small', fmtPhone(c.phone))), !c.userId && h('span.tag', 'Convidar'))));
+    const paint = (q = '') => list.replaceChildren(...state.contacts.filter((c) => norm(c.name).includes(norm(q)) || c.phone.includes(q.replace(/\D/g, '') || '#')).map((c) => h('button.row', { type: 'button', onclick: () => { close(); openPhone(c.phone); } }, c.userId ? userAvatar(c.userId, 42) : avatar(null, c.name, 3, 42), h('span.row-main', h('b', c.name), h('small', fmtPhone(c.phone))))));
     paint();
     return [
       h('form.dial-form', { onsubmit: (e) => { e.preventDefault(); const v = p.value(); if (!v) return toast('Digite o número completo, com DDD', 'bad'); close(); openPhone(v); } }, p.el, h('button.btn.primary', { type: 'submit' }, 'Conversar com este número')),
-      act('users', 'Novo grupo', newGroup), act('user-plus', 'Novo contato', () => contactDialog()), act('upload', 'Importar contatos', importContacts),
+      act('users', 'Novo grupo', newGroup), act('user-plus', 'Novo contato', () => contactDialog()),
       act('message-circle', 'Anotações para mim', async () => { const c = await attempt(() => openDirect({ userId: state.me.id })); if (c) go(c.id); }),
       h('h3.sec', 'Contatos'), h('div.field', h('input', { type: 'search', placeholder: 'Buscar contato', 'aria-label': 'Buscar contato', oninput: (e) => paint(e.target.value) })), list,
-      !state.contacts.length && h('p.muted', 'Nenhum contato salvo ainda.'),
+      !state.contacts.length && h('p.muted', 'Seus contatos do celular aparecem aqui quando a sincronização terminar.'),
     ];
   });
 }

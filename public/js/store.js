@@ -1,9 +1,9 @@
 import { fmtPhone, h, icon, fileUrl } from './util.js';
 
 export const state = {
-  me: null, chats: new Map(), users: new Map(), contacts: [], statuses: [], iceServers: [], vapidKey: '', maxUpload: 1e8,
+  me: null, chats: new Map(), users: new Map(), contacts: [], statuses: [], maxUpload: 1e8,
   typing: new Map(), // chatId -> Map(userId -> {kind, timer})
-  chatId: null, tab: 'chats', connected: false, outbox: [],
+  chatId: null, tab: 'chats', connected: false, link: 'connecting', outbox: [],
 };
 
 const bus = new EventTarget();
@@ -22,10 +22,10 @@ export const user = (id) => state.users.get(id) ?? { id, name: '', phone: '', ab
 export function nameOf(id, { me = 'Você' } = {}) {
   if (id === state.me.id && me) return me;
   const u = user(id);
-  return u.contactName || (u.deleted ? 'Conta excluída' : fmtPhone(u.phone)) || 'Desconhecido';
+  return u.contactName || fmtPhone(u.phone) || (u.name ? '~' + u.name : 'Desconhecido');
 }
 /** ~Nome que a pessoa escolheu, para quem não está nos contatos. */
-export const pushName = (id) => { const u = user(id); return !u.contactName && !u.deleted && u.name && id !== state.me.id ? '~' + u.name : ''; };
+export const pushName = (id) => { const u = user(id); return !u.contactName && u.phone && u.name && id !== state.me.id ? '~' + u.name : ''; };
 export const chatTitle = (c) => (c.type === 'group' ? c.name : c.peerId === state.me.id ? 'Você (anotações)' : nameOf(c.peerId));
 export const isMuted = (c) => c.mutedUntil > Date.now();
 
@@ -61,13 +61,13 @@ export function systemText(m) {
     case 'description': return `${v('mudou')} a descrição do grupo`;
     case 'photo': return `${v('mudou')} a foto do grupo`;
     case 'added': return `${v('adicionou')} ${them}`;
+    case 'left': return `${them || who} saiu do grupo`;
     case 'removed': return `${v('removeu')} ${them}`;
-    case 'left': return `${v('saiu')} do grupo`;
-    case 'joined': return `${v('entrou')} pelo link de convite`;
+    case 'joined': return `${v('entrou')} no grupo`;
     case 'promoted': return `${v('tornou')} ${them} admin`;
     case 'demoted': return `${v('tirou')} ${them} da administração`;
     case 'pinned': return `${v('fixou')} uma mensagem`;
-    case 'disappear': return secs ? `${v('ativou')} mensagens temporárias (${DURATION[secs]})` : `${v('desativou')} as mensagens temporárias`;
+    case 'disappear': return secs ? `${v('ativou')} mensagens temporárias (${DURATION[secs] ?? `${Math.round(secs / 86400)} dias`})` : `${v('desativou')} as mensagens temporárias`;
     case 'adminsSend': return `${v('definiu')}: ${flag ? 'só admins enviam mensagens' : 'todos enviam mensagens'}`;
     case 'adminsEdit': return `${v('definiu')}: ${flag ? 'só admins editam os dados' : 'todos editam os dados'}`;
     default: return '';

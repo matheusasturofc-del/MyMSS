@@ -15,8 +15,8 @@ const RULES = [
   [/(?<![\w~])~(?=\S)([^~\n]*[^\s~])~(?![\w~])/, (m) => h('s', rich(m[1]))],
 ];
 function link(href, text) {
-  const local = href.startsWith(location.origin + '/#');
-  return h('a', { href, target: local ? '' : '_blank', rel: 'noopener noreferrer' }, text);
+  const invite = /^https:\/\/chat\.whatsapp\.com\/(?:invite\/)?([\w-]{10,40})/.exec(href)?.[1];
+  return h('a', { href, target: '_blank', rel: 'noopener noreferrer', onclick: invite && ((e) => { e.preventDefault(); document.dispatchEvent(new CustomEvent('join-group', { detail: invite })); }) }, text);
 }
 export function rich(text) {
   const out = [];
@@ -124,16 +124,18 @@ function mediaBox(m, inner) {
   const width = Math.min(320, Math.max(180, w >= hh ? 320 : (320 * w) / hh));
   return h('button.media', { type: 'button', 'aria-label': m.type === 'video' ? 'Abrir vídeo' : 'Abrir foto', style: `width:${width}px;aspect-ratio:${Math.min(2.2, Math.max(0.65, w / hh))}`, onclick: () => !m.pending && document.dispatchEvent(new CustomEvent('open-media', { detail: m })) }, inner);
 }
+/** Miniatura que veio junto com o vídeo; o vídeo inteiro só é baixado ao abrir. */
+export const videoThumb = (m) => (m.localUrl ? h('video', { src: m.localUrl + '#t=0.1', preload: 'metadata', muted: true, playsInline: true }) : m.meta.thumb ? h('img', { src: fileUrl(m.media) + '?thumb', alt: 'Vídeo', loading: 'lazy' }) : h('span.no-thumb'));
 const BODY = {
   image: (m) => mediaBox(m, h('img', { src: m.localUrl || fileUrl(m.media), alt: m.text || 'Foto', loading: 'lazy' })),
-  video: (m) => mediaBox(m, [h('video', { src: (m.localUrl || fileUrl(m.media)) + '#t=0.1', preload: 'metadata', muted: true, playsInline: true }), h('span.play-over', icon('play', 28)), m.meta.duration && h('span.dur', clock(m.meta.duration))]),
+  video: (m) => mediaBox(m, [videoThumb(m), h('span.play-over', icon('play', 28)), m.meta.duration && h('span.dur', clock(m.meta.duration))]),
   sticker: (m) => h('button.sticker-img', { type: 'button', 'aria-label': 'Figurinha', onclick: () => stickerDialog(m) }, h('img', { src: m.localUrl || fileUrl(m.media), alt: 'Figurinha', loading: 'lazy' })),
   audio: (m) => h('div.audio-row', m.meta.voice && userAvatar(m.senderId, 40), audioView(m.media || m.clientId, m.meta, m.localUrl)),
   document: (m) => h('a.doc', { href: m.media ? fileUrl(m.media, true) : '#', download: m.media?.name ?? '' }, h('span.doc-ic', icon('file-text')), h('span', h('b', m.media?.name ?? m.localName ?? 'Documento'), h('small', [ext(m.media?.name ?? m.localName), m.media && bytes(m.media.size)].filter(Boolean).join(' · '))), icon('download', 18)),
-  location: (m) => h('a.location', { href: `https://www.openstreetmap.org/?mlat=${m.meta.lat}&mlon=${m.meta.lng}#map=16/${m.meta.lat}/${m.meta.lng}`, target: '_blank', rel: 'noopener noreferrer' }, h('span.map', icon('map-pin', 34)), h('b', 'Localização'), h('small', `${m.meta.lat.toFixed(5)}, ${m.meta.lng.toFixed(5)} · abrir no mapa`)),
+  location: (m) => h('a.location', { href: `https://www.openstreetmap.org/?mlat=${m.meta.lat}&mlon=${m.meta.lng}#map=16/${m.meta.lat}/${m.meta.lng}`, target: '_blank', rel: 'noopener noreferrer' }, h('span.map', icon('map-pin', 34)), h('b', m.meta.live ? 'Localização em tempo real' : 'Localização'), h('small', `${(m.meta.lat ?? 0).toFixed(5)}, ${(m.meta.lng ?? 0).toFixed(5)} · abrir no mapa`)),
   contact: (m) => h('div.contact-card', h('div.contact-top', h('span.avatar', { style: `--s:42px;--c:${colorOf(m.meta.name.length)}` }, m.meta.name[0].toUpperCase()), h('span', h('b', m.meta.name), h('small', fmtPhone(m.meta.phone)))), h('div.contact-acts',
-    h('button', { type: 'button', onclick: () => document.dispatchEvent(new CustomEvent('open-phone', { detail: m.meta.phone })) }, 'Conversar'),
-    h('button', { type: 'button', onclick: () => document.dispatchEvent(new CustomEvent('save-contact', { detail: m.meta })) }, 'Salvar contato'))),
+    h('button', { type: 'button', disabled: !m.meta.phone, onclick: () => document.dispatchEvent(new CustomEvent('open-phone', { detail: m.meta.phone })) }, 'Conversar'),
+    h('button', { type: 'button', disabled: !m.meta.phone, onclick: () => document.dispatchEvent(new CustomEvent('save-contact', { detail: m.meta })) }, 'Salvar contato'))),
   poll: pollView,
 };
 const ext = (n = '') => (n.includes('.') ? n.split('.').pop().toUpperCase().slice(0, 6) : '');
@@ -166,12 +168,8 @@ function pollView(m) {
 }
 function onceView(m) {
   const mine = m.senderId === state.me.id;
-  const label = { image: 'Foto', video: 'Vídeo', audio: 'Áudio' }[m.type];
-  return h('button.once', { type: 'button', class: m.viewed ? 'seen' : '', disabled: mine || m.viewed, onclick: () => attempt(async () => {
-    const media = await api.post(`/messages/${m.id}/open`);
-    if (m.type === 'audio') dialog('Áudio de visualização única', audioView(media, m.meta), { cls: 'small', onclose: stopAudio });
-    else viewer({ ...m, media });
-  }) }, h('span.once-ic', '1'), m.viewed ? 'Aberta' : label, !mine && !m.viewed && h('small', 'Toque para ver uma vez'));
+  const label = `${{ video: 'Vídeo', audio: 'Áudio' }[m.type] ?? 'Foto'} de visualização única`;
+  return h('button.once', { type: 'button', disabled: true }, h('span.once-ic', '1'), label, !mine && h('small', 'Abra no celular para ver'));
 }
 
 export function quote(r, onclick) {
@@ -193,7 +191,7 @@ export function bubble(m, { group, cont, cb }) {
   if (m.deleted) b.append(h('span.gone', icon('ban', 16), mine ? 'Você apagou esta mensagem' : 'Mensagem apagada'));
   else if (m.type === 'call') {
     const c = callText(m);
-    b.append(h('button.call-msg', { type: 'button', class: c.missed ? 'missed' : '', onclick: () => cb.call(m) }, h('span.call-ic', icon(c.icon)), h('span', h('b', c.text), h('small', c.live ? `${c.sub} — toque para entrar` : c.sub || (m.meta.duration != null ? clock(m.meta.duration) : 'Toque para ligar')))));
+    b.append(h('div.call-msg', { class: c.missed ? 'missed' : '' }, h('span.call-ic', icon(c.icon)), h('span', h('b', c.text), h('small', c.live ? `${c.sub} — atenda no celular` : c.sub || (m.meta.duration != null ? clock(m.meta.duration) : 'Retorne pelo celular')))));
   } else {
     if (m.forwarded) b.append(h('span.fwd', icon('forward', 14), 'Encaminhada'));
     if (m.meta.status) b.append(h('div.quote', { style: `--c:${colorOf(m.meta.status.userId)}` }, h('span', h('b', `${nameOf(m.meta.status.userId)} · Status`), h('span.quote-t', m.meta.status.text || { image: 'Foto', video: 'Vídeo' }[m.meta.status.type]))));

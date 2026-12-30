@@ -1,260 +1,187 @@
-// Teste no navegador: três pessoas de verdade conversando. Exige Playwright com Chromium.
+// Teste da tela no navegador, com um WhatsApp de mentira. Exige Playwright com Chromium.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
+import { ANA, BIA, GROUP, fake, history, makeSocket, receive } from './fake.js';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 
-const PORT = 4100 + Math.floor(Math.random() * 90);
-const url = `http://localhost:${PORT}`;
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-e2e-'));
+const dir = (process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-e2e-')));
 const shots = process.env.SHOTS;
-const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], { env: { ...process.env, PORT, DATA_DIR: dir, SMS_PROVIDER: 'screen', NODE_ENV: '', STUN_URLS: 'stun:127.0.0.1:9' }, stdio: ['ignore', 'pipe', 'inherit'] });
-await new Promise((r) => srv.stdout.on('data', (d) => String(d).includes('MyMSS') && r()));
+const { startApp } = await import('../server/app.js');
+const app = await startApp({ port: 0, makeSocket });
 const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
 const errors = [];
 const step = async (name, fn) => { await fn(); console.log('ok  ', name); };
 const shot = (p, name) => shots && p.screenshot({ path: path.join(shots, name + '.png') });
-
-async function person(name, ddd, num, opts = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'pt-BR', permissions: ['camera', 'microphone', 'geolocation', 'clipboard-read', 'clipboard-write'], geolocation: { latitude: -23.55, longitude: -46.63 }, ...opts });
+const until = async (fn) => { for (let i = 0; i < 200; i++) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 25)); } throw new Error('não aconteceu: ' + fn); };
+const called = (name) => until(() => fake.calls.findLast((c) => c[0] === name));
+async function open(opts) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'pt-BR', permissions: ['microphone', 'clipboard-read', 'clipboard-write'], ...opts });
   const p = await ctx.newPage();
   p.setDefaultTimeout(8000);
-  p.on('pageerror', (e) => errors.push(`${name}: ${e.stack}`));
-  p.on('console', (m) => m.type() === 'error' && !/401|Failed to load resource/.test(m.text()) && errors.push(`${name}: ${m.text()}`));
-  await p.goto(url);
-  await p.getByLabel('Número com DDD').pressSequentially(ddd + num);
-  await p.getByText(`Número completo: +55 ${ddd}`).waitFor();
-  if (num === '912345671') await shot(p, 'login');
-  await p.getByRole('button', { name: 'Receber código' }).click();
-  const code = await p.locator('.dev b').innerText();
-  await p.getByLabel('Código de 6 números').fill(code);
-  await p.getByLabel('Nome').fill(name);
-  await p.getByRole('button', { name: 'Começar' }).click();
-  await p.getByRole('heading', { name: 'Conversas', exact: true }).waitFor();
+  p.on('pageerror', (e) => errors.push(e.stack));
+  p.on('console', (m) => m.type() === 'error' && !/status of (401|503)/.test(m.text()) && errors.push(m.text()));
+  await p.goto(app.url);
   return p;
 }
 const say = async (p, text) => { await p.getByRole('textbox', { name: 'Mensagem', exact: true }).fill(text); await p.getByRole('button', { name: 'Enviar', exact: true }).click(); };
+const row = (p, title) => p.locator('.chat-row').filter({ has: p.locator('.line:first-child b', { hasText: title }) });
 const msg = (p, text) => p.locator('.msg', { hasText: text }).last();
 const act = async (p, text, action) => { await msg(p, text).locator('.bubble').click({ button: 'right', position: { x: 6, y: 6 } }); await p.getByRole('menuitem', { name: action, exact: true }).click(); };
+const photo = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#2f7d6b' } }).jpeg().toBuffer();
 
-const { deviceScaleFactor, ...phone } = devices['Pixel 7'];
-async function newDirect(p, number, text) {
-  await p.getByRole('button', { name: 'Nova conversa' }).first().click();
-  await p.locator('dialog').getByLabel('Número com DDD').pressSequentially(number);
-  await p.getByRole('button', { name: 'Conversar com este número' }).click();
-  await p.locator('.banner:visible, .chat-head', { hasText: number.slice(-4) }).first().waitFor();
-  await say(p, text);
+try {
+  const p = await open();
+  await step('QR code, conexão e histórico', async () => {
+    await p.getByAltText('QR code para conectar o WhatsApp').waitFor();
+    await shot(p, '1-qr');
+    fake.sock.drop(408);
+    await p.getByRole('button', { name: 'Gerar novo código' }).click();
+    await p.getByAltText('QR code para conectar o WhatsApp').waitFor();
+    fake.sock.pair();
+    await p.getByRole('heading', { name: 'Conversas', exact: true }).waitFor();
+    await history();
+    await row(p, 'Ana Souza').locator('.badge', { hasText: '2' }).waitFor();
+    await row(p, 'Família').waitFor();
+  });
+  await step('ler, rolar para cima, buscar mais no celular', async () => {
+    await row(p, 'Ana Souza').click();
+    await msg(p, 'Mensagem antiga 69').waitFor();
+    await called('readMessages');
+    await until(async () => { await p.locator('.messages').evaluate((e) => { e.scrollTop = 0; }); return p.getByText('Mensagem antiga 0', { exact: true }).isVisible(); });
+    await p.getByRole('button', { name: 'Buscar mensagens mais antigas no celular' }).click();
+    await called('fetchMessageHistory');
+    await p.getByRole('button', { name: 'Ir para o fim' }).click();
+  });
+  await step('enviar, ✓✓, receber, digitando, responder, reagir, editar, apagar', async () => {
+    await say(p, 'Oi, *Ana*!');
+    await msg(p, 'Oi, Ana!').locator('.tick.sent').waitFor();
+    const { key } = fake.sent.at(-1);
+    fake.sock.emit('messages.update', [{ key, update: { status: 4 } }]);
+    await msg(p, 'Oi, Ana!').locator('.tick.read').waitFor();
+    fake.sock.emit('presence.update', { id: ANA, presences: { [ANA]: { lastKnownPresence: 'composing' } } });
+    await p.locator('.chat-head .live', { hasText: 'digitando' }).waitFor();
+    await receive(ANA, { text: 'Oi! Vai na festa?' }, { quoted: fake.sent.at(-1) });
+    await msg(p, 'Vai na festa?').locator('.quote').waitFor();
+    await act(p, 'Vai na festa?', 'Responder');
+    await say(p, 'Claro que vou');
+    await msg(p, 'Claro que vou').locator('.quote').waitFor();
+    await act(p, 'Claro que vou', 'Editar');
+    await p.getByRole('textbox', { name: 'Mensagem', exact: true }).fill('Claro que vou sim');
+    await p.getByRole('button', { name: 'Salvar edição' }).click();
+    await msg(p, 'Claro que vou sim').getByText('editada').waitFor();
+    await msg(p, 'Vai na festa?').locator('.bubble').click({ button: 'right', position: { x: 6, y: 6 } });
+    await p.locator('.quick button', { hasText: '❤️' }).click();
+    await msg(p, 'Vai na festa?').locator('.reacts', { hasText: '❤️' }).waitFor();
+    await say(p, 'mandei errado');
+    await act(p, 'mandei errado', 'Apagar');
+    await p.getByRole('button', { name: 'Apagar para todos' }).click();
+    await p.getByText('Você apagou esta mensagem').waitFor();
+  });
+  await step('foto, voz e enquete', async () => {
+    await receive(ANA, { image: photo, caption: 'Olha o lugar' });
+    await until(() => msg(p, 'Olha o lugar').locator('img').evaluate((i) => i.naturalWidth === 640));
+    const chooser = p.waitForEvent('filechooser');
+    await p.getByRole('button', { name: 'Anexar' }).click();
+    await p.getByRole('menuitem', { name: 'Fotos e vídeos' }).click();
+    await (await chooser).setFiles({ name: 'praia.jpg', mimeType: 'image/jpeg', buffer: photo });
+    await p.getByLabel('Legenda').fill('Minha foto');
+    await p.locator('dialog').getByRole('button', { name: 'Enviar', exact: true }).click();
+    await msg(p, 'Minha foto').locator('.tick.sent').waitFor();
+    await p.getByRole('button', { name: 'Gravar áudio' }).click();
+    await p.waitForTimeout(1300);
+    await p.getByRole('button', { name: 'Enviar áudio' }).click();
+    await p.locator('.msg.mine .audio').last().waitFor();
+    // O áudio gravado no navegador precisa chegar como voz de verdade (Ogg/Opus) e tocar.
+    const a = await until(() => fake.sent.findLast((m) => m.message.audioMessage)?.message.audioMessage);
+    assert.equal(a.mimetype, 'audio/ogg; codecs=opus');
+    assert.equal(a.ptt, true);
+    assert.equal(a.waveform.length, 64);
+    await p.locator('.msg.mine .tick.sent').last().waitFor();
+    const secs = await p.locator('.msg.mine .audio').last().evaluate((el) => new Promise((r) => { const x = new Audio('/api/files/' + el.dataset.file); x.onloadedmetadata = () => r(x.duration); x.onerror = () => r(-1); }));
+    assert.ok(secs > 0.8 && secs < 3, `duração do áudio: ${secs}`);
+    await p.getByRole('button', { name: 'Anexar' }).click();
+    await p.getByRole('menuitem', { name: 'Enquete' }).click();
+    await p.getByPlaceholder('Faça uma pergunta').fill('Que horas?');
+    await p.getByLabel('Opção 1').fill('20h');
+    await p.getByLabel('Opção 2').fill('21h');
+    await p.locator('dialog').getByRole('button', { name: 'Enviar', exact: true }).click();
+    await msg(p, 'Que horas?').getByRole('radio', { name: '21h' }).click();
+    await msg(p, 'Que horas?').locator('.poll-opt.on', { hasText: '21h' }).waitFor();
+    await shot(p, '2-conversa');
+  });
+  await step('grupo, menção, convite, dados', async () => {
+    await row(p, 'Família').click();
+    await p.locator('.chat-head', { hasText: 'Família' }).waitFor();
+    const box = p.getByRole('textbox', { name: 'Mensagem', exact: true });
+    await box.pressSequentially('@Bi');
+    await p.locator('.suggest .row', { hasText: 'Bia' }).click();
+    await box.pressSequentially('chega cedo');
+    await p.getByRole('button', { name: 'Enviar', exact: true }).click();
+    await msg(p, 'chega cedo').locator('.mention', { hasText: '@Bia' }).waitFor();
+    await receive(BIA, { text: 'Combinado! https://chat.whatsapp.com/ConviteDeTeste1234' }, { chat: GROUP, name: 'Bia' });
+    await msg(p, 'Combinado!').waitFor();
+    await p.locator('.chat-id').click();
+    await p.getByText('3 participantes').first().waitFor();
+    await p.getByRole('button', { name: 'Copiar link de convite' }).click();
+    await until(async () => (await p.evaluate(() => navigator.clipboard.readText())) === 'https://chat.whatsapp.com/ConviteDeTeste1234');
+    await shot(p, '3-grupo');
+  });
+  await step('número novo, número sem WhatsApp', async () => {
+    const dial = async (n) => { await p.getByRole('button', { name: 'Nova conversa' }).first().click(); await p.locator('dialog').getByLabel('Número com DDD').pressSequentially(n); await p.getByRole('button', { name: 'Conversar com este número' }).click(); };
+    await dial('11900000000');
+    await p.getByRole('heading', { name: 'Número sem WhatsApp' }).waitFor();
+    await p.getByRole('button', { name: 'Entendi' }).click();
+    await dial('31988887777');
+    await p.locator('.chat-head', { hasText: '98888 7777' }).waitFor();
+    await say(p, 'Olá!');
+    await row(p, '98888 7777').waitFor();
+  });
+  await step('ligação, status e ajustes', async () => {
+    const call = { id: 'C9', from: ANA, chatId: ANA, date: new Date(), isVideo: false, offline: false };
+    fake.sock.emit('call', [{ ...call, status: 'offer' }]);
+    await p.getByText('Atenda no celular.').waitFor();
+    await shot(p, '4-ligacao');
+    fake.sock.emit('call', [{ ...call, status: 'terminate' }]);
+    await p.getByText('Atenda no celular.').waitFor({ state: 'detached' });
+    await p.getByRole('button', { name: 'Status', exact: true }).click();
+    await receive(ANA, { text: 'Bom dia!' }, { chat: 'status@broadcast', backgroundColor: '#8a3ffc', font: 0 });
+    await p.locator('.row', { hasText: 'Ana Souza' }).click();
+    await p.locator('.st-text', { hasText: 'Bom dia!' }).waitFor();
+    await p.getByRole('button', { name: 'Fechar' }).click();
+    await p.getByRole('button', { name: 'Ajustes' }).click();
+    await p.getByRole('button', { name: /Desconectar este computador/ }).waitFor();
+    await shot(p, '5-ajustes');
+  });
+  await step('sem internet: a mensagem espera e sai sozinha', async () => {
+    await p.getByRole('button', { name: 'Conversas', exact: true }).click();
+    await row(p, 'Ana Souza').click();
+    fake.sock.drop(428);
+    await p.getByText('Sem conexão com o WhatsApp').waitFor();
+    await say(p, 'escrita na queda');
+    await msg(p, 'escrita na queda').locator('.tick.pending').waitFor();
+    fake.sock.open();
+    await msg(p, 'escrita na queda').locator('.tick.sent').waitFor();
+    assert.equal(fake.sent.filter((m) => JSON.stringify(m.message).includes('escrita na queda')).length, 1);
+  });
+  await step('tela de celular e tema escuro', async () => {
+    const { deviceScaleFactor, ...phone } = devices['Pixel 7'];
+    const m = await open({ ...phone, colorScheme: 'dark' });
+    await row(m, 'Ana Souza').click();
+    await msg(m, 'escrita na queda').waitFor();
+    await shot(m, '6-celular');
+  });
+  assert.deepEqual(errors, []);
+  console.log('\nTudo certo.');
+} catch (e) {
+  console.error('\nFALHOU:', e, errors);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  await app.stop();
+  fs.rmSync(dir, { recursive: true, force: true });
 }
-async function saveSender(p, name) {
-  await p.locator('.chat-row').first().click();
-  await p.getByRole('button', { name: 'Adicionar' }).click();
-  await p.locator('dialog').getByRole('button', { name: 'Salvar' }).click();
-  await p.locator('.chat-head', { hasText: name }).waitFor();
-}
-
-// Cenários independentes, com pessoas próprias: rodam ao mesmo tempo. `node test/e2e.mjs grupo` roda só um.
-const scenarios = {
-  async conversa() {
-    const ana = await person('Ana', '11', '912345671');
-    const bia = await person('Bia', '21', '987654321');
-    await step('conversa por número completo, com confirmação de leitura', async () => {
-      await ana.getByRole('button', { name: 'Nova conversa' }).first().click();
-      await ana.locator('dialog').getByLabel('Número com DDD').pressSequentially('21987654321');
-      await ana.getByRole('button', { name: 'Conversar com este número' }).click();
-      await say(ana, 'Oi, Bia! *Tudo bem?* https://exemplo.com');
-      await bia.locator('.chat-row', { hasText: '+55 11 91234 5671' }).click().catch(async (e) => { console.log(await bia.locator('.pane').innerText()); throw e; });
-      await msg(bia, 'Tudo bem?').locator('b').waitFor();
-      await msg(ana, 'Tudo bem?').locator('.tick.read').waitFor();
-      await bia.getByRole('button', { name: 'Adicionar' }).click();
-      await bia.locator('dialog').getByRole('button', { name: 'Salvar' }).click();
-      await bia.locator('.chat-head', { hasText: 'Ana' }).waitFor();
-    });
-    await step('digitando, responder, reagir, editar, apagar', async () => {
-      await bia.getByRole('textbox', { name: 'Mensagem', exact: true }).pressSequentially('Tu');
-      await ana.locator('.chat-head .live', { hasText: 'digitando' }).waitFor();
-      await act(bia, 'Tudo bem?', 'Responder');
-      await say(bia, 'Tudo ótimo!');
-      await msg(ana, 'Tudo ótimo!').locator('.quote').waitFor();
-      await msg(ana, 'Tudo ótimo!').locator('.bubble').click({ button: 'right' });
-      await ana.locator('.menu .quick button', { hasText: '❤️' }).click();
-      await msg(bia, 'Tudo ótimo!').locator('.reacts').waitFor();
-      await say(ana, 'mensagem errda');
-      await act(ana, 'errda', 'Editar');
-      await ana.getByRole('textbox', { name: 'Mensagem', exact: true }).fill('mensagem certa');
-      await ana.getByRole('button', { name: 'Salvar edição' }).click();
-      await msg(bia, 'mensagem certa').getByText('editada').waitFor();
-      await act(ana, 'mensagem certa', 'Apagar');
-      await ana.getByRole('button', { name: 'Apagar para todos' }).click();
-      await bia.getByText('Mensagem apagada').first().waitFor();
-    });
-    await step('foto com legenda, documento, áudio e localização', async () => {
-      const pick = async (p, item, file) => { await p.getByRole('button', { name: 'Anexar' }).click(); const [fc] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('menuitem', { name: item }).click()]); await fc.setFiles(file); };
-      await pick(ana, 'Fotos e vídeos', 'public/icon-512.png');
-      await ana.getByLabel('Legenda').fill('olha isso');
-      await ana.locator('dialog').getByRole('button', { name: 'Enviar', exact: true }).click();
-      const img = msg(bia, 'olha isso').locator('.media img');
-      await img.waitFor();
-      await bia.waitForFunction((i) => i.naturalWidth > 0, await img.elementHandle());
-      await img.click();
-      await bia.locator('dialog.viewer').getByRole('button', { name: 'Fechar' }).click();
-      await pick(ana, 'Documento', 'package.json');
-      await ana.locator('dialog').getByRole('button', { name: 'Enviar', exact: true }).click();
-      await bia.locator('.doc', { hasText: 'package.json' }).waitFor();
-      await bia.getByRole('textbox', { name: 'Mensagem', exact: true }).fill('');
-      await bia.getByRole('button', { name: 'Gravar áudio' }).click();
-      await bia.waitForTimeout(1600);
-      await bia.getByRole('button', { name: 'Enviar áudio' }).click();
-      const audio = ana.locator('.msg .audio').last();
-      await audio.getByRole('button', { name: 'Tocar' }).click();
-      await audio.getByRole('button', { name: 'Pausar' }).waitFor();
-      await ana.getByRole('button', { name: 'Anexar' }).click();
-      await ana.getByRole('menuitem', { name: 'Localização atual' }).click();
-      await bia.locator('.location').waitFor();
-      await shot(ana, 'conversa');
-    });
-    await step('visualização única', async () => {
-      await ana.getByRole('button', { name: 'Anexar' }).click();
-      const [fc] = await Promise.all([ana.waitForEvent('filechooser'), ana.getByRole('menuitem', { name: 'Fotos e vídeos' }).click()]);
-      await fc.setFiles('public/icon-192.png');
-      await ana.getByLabel('Visualização única').check();
-      await ana.locator('dialog').getByRole('button', { name: 'Enviar', exact: true }).click();
-      await bia.locator('.once', { hasText: 'Foto' }).click();
-      await bia.locator('dialog.viewer img').waitFor();
-      await bia.locator('dialog.viewer').getByRole('button', { name: 'Fechar' }).click();
-      await bia.locator('.once.seen').waitFor();
-      await ana.locator('.once', { hasText: 'Aberta' }).waitFor();
-    });
-    await step('sem internet: mensagem fica na fila e sai depois', async () => {
-      await ana.context().setOffline(true);
-      await say(ana, 'enviada offline');
-      await msg(ana, 'enviada offline').locator('.tick.pending').waitFor();
-      await ana.context().setOffline(false);
-      await ana.evaluate(() => dispatchEvent(new Event('online')));
-      await msg(bia, 'enviada offline').waitFor({ timeout: 20000 });
-      assert.equal(await ana.locator('.msg', { hasText: 'enviada offline' }).count(), 1);
-    });
-  },
-  async chamadas() {
-    const ana = await person('Ana', '11', '912345673');
-    const bia = await person('Bia', '21', '987654323');
-    const caio = await person('Caio', '31', '991112223', phone);
-    await newDirect(ana, '21987654323', 'Oi, Bia!');
-    await saveSender(bia, 'Ana');
-    await step('chamada de vídeo com áudio e imagem passando', async () => {
-      await ana.getByRole('button', { name: 'Chamada de vídeo' }).click();
-      await bia.getByRole('button', { name: 'Atender' }).click();
-      for (const p of [ana, bia]) {
-        await p.locator('.tile.has-video:not(.connecting)').waitFor({ timeout: 15000 });
-        await p.waitForFunction(() => { const v = document.querySelector('.tile video'); return v.videoWidth > 0 && v.currentTime > 0.5 && v.srcObject.getAudioTracks().length === 1; });
-      }
-      await ana.waitForTimeout(1200);
-      await shot(ana, 'chamada');
-      await ana.getByRole('button', { name: 'Desligar câmera' }).click();
-      await bia.locator('.tile:not(.has-video)').waitFor();
-      await ana.getByRole('button', { name: 'Desligar', exact: true }).click();
-      await bia.locator('.call').waitFor({ state: 'detached' });
-      await ana.locator('.call-msg').waitFor();
-    });
-    await newDirect(ana, '31991112223', 'Oi, Caio!');
-    await ana.getByRole('button', { name: 'Nova conversa' }).first().click();
-    await ana.getByRole('button', { name: 'Novo grupo' }).click();
-    for (const i of [0, 1]) await ana.locator('dialog').getByRole('checkbox').nth(i).click();
-    await ana.getByRole('button', { name: 'Avançar' }).click();
-    await ana.getByLabel('Nome do grupo').fill('Viagem');
-    await ana.getByRole('button', { name: 'Criar grupo' }).click();
-    await ana.locator('.chat-head', { hasText: 'Viagem' }).waitFor();
-    await step('chamada em grupo com três pessoas', async () => {
-      await ana.getByRole('button', { name: 'Chamada de voz' }).click();
-      await bia.getByRole('button', { name: 'Atender' }).click();
-      await caio.getByRole('button', { name: 'Atender' }).click();
-      for (const p of [ana, bia, caio]) await p.waitForFunction(() => document.querySelectorAll('.tile:not(.connecting)').length === 2, null, { timeout: 15000 });
-      await ana.getByRole('button', { name: 'Desligar', exact: true }).click();
-      await bia.waitForFunction(() => document.querySelectorAll('.tile').length === 1);
-      await bia.getByRole('button', { name: 'Desligar', exact: true }).click();
-      await caio.locator('.call').waitFor({ state: 'detached' });
-    });
-  },
-  async grupo() {
-    const ana = await person('Ana', '11', '912345672');
-    const bia = await person('Bia', '21', '987654322');
-    const caio = await person('Caio', '31', '991112222', phone);
-    await newDirect(ana, '21987654322', 'Oi, Bia!');
-    await saveSender(bia, 'Ana');
-    await step('grupo: criar, convite no celular, menção, enquete', async () => {
-      await ana.getByRole('button', { name: 'Nova conversa' }).first().click();
-      await ana.getByRole('button', { name: 'Novo grupo' }).click();
-      await ana.locator('dialog').getByRole('checkbox').first().click();
-      await ana.getByRole('button', { name: 'Avançar' }).click();
-      await ana.getByLabel('Nome do grupo').fill('Viagem');
-      await ana.getByRole('button', { name: 'Criar grupo' }).click();
-      await ana.locator('.chat-id', { hasText: 'Viagem' }).click();
-      await ana.getByRole('button', { name: 'Copiar link de convite' }).click();
-      const invite = await ana.evaluate(() => navigator.clipboard.readText());
-      await caio.goto(invite);
-      await caio.getByRole('button', { name: 'Entrar no grupo' }).click();
-      await caio.locator('.chat-head', { hasText: 'Viagem' }).waitFor();
-      await ana.locator('.info').getByText('3 participantes').first().waitFor();
-      await shot(ana, 'grupo');
-      await ana.locator('.info').getByRole('button', { name: 'Fechar' }).click();
-      const box = ana.getByRole('textbox', { name: 'Mensagem', exact: true });
-      await box.pressSequentially('Bora @Cai');
-      await ana.locator('.suggest .row').click();
-      await ana.getByRole('button', { name: 'Enviar', exact: true }).click();
-      await msg(caio, 'Bora').locator('.mention', { hasText: 'Caio' }).waitFor();
-      await msg(ana, 'Bora').locator('.tick:not(.sent):not(.pending)').waitFor();
-      await ana.getByRole('button', { name: 'Anexar' }).click();
-      await ana.getByRole('menuitem', { name: 'Enquete' }).click();
-      await ana.getByLabel('Pergunta').fill('Praia ou serra?');
-      await ana.getByLabel('Opção 1').fill('Praia');
-      await ana.getByLabel('Opção 2').fill('Serra');
-      await ana.locator('dialog').getByRole('button', { name: 'Enviar' }).click();
-      await caio.getByRole('radio', { name: /Praia/ }).tap();
-      await ana.locator('.poll-opt', { hasText: 'Praia' }).getByText('1').waitFor();
-      await caio.waitForTimeout(300);
-      await shot(caio, 'celular');
-    });
-    await step('voltar no celular, status, busca, tema e recarregar', async () => {
-      await caio.getByRole('button', { name: 'Voltar' }).click();
-      await caio.locator('.chat-row', { hasText: 'Viagem' }).waitFor();
-      await shot(caio, 'celular-lista');
-      await ana.getByRole('button', { name: 'Nova conversa' }).first().click();
-      await ana.getByRole('button', { name: 'Novo contato' }).click();
-      await ana.getByLabel('Nome').fill('Bia Souza');
-      await ana.locator('dialog').getByLabel('Número com DDD').pressSequentially('21987654322');
-      await ana.locator('dialog').getByRole('button', { name: 'Salvar' }).click();
-      await ana.getByRole('navigation').getByRole('button', { name: 'Status' }).click();
-      await ana.getByRole('button', { name: 'Status de texto' }).click();
-      await ana.getByLabel('Texto do status').fill('Partiu viagem!');
-      await ana.getByRole('button', { name: 'Publicar', exact: true }).click();
-      await bia.getByRole('navigation').getByRole('button', { name: 'Status' }).click();
-      await bia.locator('.pane .row', { hasText: 'Ana' }).last().click();
-      await bia.locator('.st-text', { hasText: 'Partiu viagem!' }).waitFor();
-      await bia.getByLabel('Responder ao status').fill('Boa viagem!');
-      await bia.locator('.st-foot').getByRole('button', { name: 'Enviar' }).click();
-      await bia.locator('dialog').getByRole('button', { name: 'Fechar' }).click();
-      for (const t of ['Ligações', 'Ajustes', 'Conversas']) { await ana.getByRole('navigation').getByRole('button', { name: t }).click(); await ana.waitForTimeout(250); if (t === 'Ajustes') await shot(ana, 'ajustes'); }
-      await ana.getByLabel('Buscar', { exact: true }).fill('oi, b');
-      await ana.locator('.pane .row', { hasText: 'Oi, Bia!' }).click();
-      await msg(ana, 'Oi, Bia!').waitFor();
-      await ana.evaluate(() => { localStorage.theme = 'dark'; });
-      await ana.reload();
-      await ana.locator('.chat-row', { hasText: 'Bia Souza' }).click();
-      await msg(ana, 'Boa viagem!').locator('.quote', { hasText: 'Partiu' }).waitFor();
-      await ana.waitForTimeout(400);
-      await shot(ana, 'escuro');
-    });
-  },
-};
-
-const chosen = process.argv[2] ? [process.argv[2]] : Object.keys(scenarios);
-const results = await Promise.allSettled(chosen.map((n) => scenarios[n]()));
-for (const [i, r] of results.entries()) if (r.status === 'rejected') { console.error(`FALHOU ${chosen[i]}:`, r.reason); process.exitCode = 1; }
-if (errors.length) { console.error('Erros no navegador:', errors.slice(0, 10)); process.exitCode = 1; }
-if (process.exitCode && shots) for (const [i, c] of browser.contexts().entries()) await c.pages()[0]?.screenshot({ path: path.join(shots, `falha-${i}.png`) }).catch(() => {});
-if (!process.exitCode) console.log('Tudo certo.');
-await browser.close();
-srv.kill();
-fs.rmSync(dir, { recursive: true, force: true });
+process.exit();

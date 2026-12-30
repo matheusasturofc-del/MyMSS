@@ -1,285 +1,296 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import sharp from 'sharp';
 import WebSocket from 'ws';
+import { ANA, ANA_LID, BIA, GROUP, fake, history, makeSocket, receive, stub } from './fake.js';
 
-const PORT = 3900 + Math.floor(Math.random() * 90);
-const base = `http://localhost:${PORT}`;
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-'));
-let proc;
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-'));
+const { startApp } = await import('../server/app.js');
+let app, ws, boot;
+const events = [];
+const req = async (method, p, body, headers = {}) => {
+  const raw = Buffer.isBuffer(body);
+  const r = await fetch(app.url + '/api' + p, { method, headers: { 'x-mss': '1', ...(body && !raw ? { 'content-type': 'application/json' } : {}), ...headers }, body: raw ? body : body && JSON.stringify(body) });
+  const type = r.headers.get('content-type') ?? '';
+  return { status: r.status, headers: r.headers, body: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+};
+const ok = async (...a) => { const r = await req(...a); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
+const until = async (fn, what = String(fn)) => { for (let i = 0; i < 150; i++) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 20)); } throw new Error('não aconteceu: ' + what); };
+const uid = () => crypto.randomUUID();
+const chatOf = (phone) => { const u = boot.users.find((x) => x.phone === phone); return boot.chats.find((c) => c.peerId === u?.id); };
+const send = (chat, b) => ok('POST', `/chats/${chat.id}/messages`, { clientId: uid(), ...b });
+const page = async (c) => (await ok('GET', `/chats/${c.id}/messages`)).messages;
+const reload = async () => (boot = await ok('GET', '/bootstrap'));
+const lastCall = (name) => fake.calls.findLast((c) => c[0] === name);
 
-before(async () => {
-  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], {
-    env: { ...process.env, PORT, DATA_DIR: dir, SMS_PROVIDER: 'screen', NODE_ENV: '' }, stdio: ['ignore', 'pipe', 'inherit'],
+before(async () => { app = await startApp({ port: 0, makeSocket }); });
+after(async () => { ws?.close(); await app.stop(); fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true }); });
+
+test('mostra o QR code e só libera as conversas depois de conectar', async () => {
+  const l = await until(async () => { const r = (await req('GET', '/link')).body; return r.status === 'qr' && r; });
+  assert.match(l.qr, /^data:image\/png/);
+  assert.equal((await req('GET', '/bootstrap')).status, 401);
+  fake.sock.pair();
+  await until(async () => (await req('GET', '/link')).body.status === 'open');
+  await history();
+  await reload();
+  assert.equal(boot.me.phone, '+5511900000001');
+  assert.equal(boot.me.name, 'Pessoa Teste');
+});
+
+test('só aceita a própria tela, neste computador', async () => {
+  const host = (h, p = '/api/link') => new Promise((r) => http.get(app.url + p, { headers: { host: h } }, (x) => { x.resume(); r(x.statusCode); }));
+  assert.equal(await host('evil.com'), 403);
+  assert.equal((await req('GET', '/bootstrap', null, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await fetch(app.url + '/api/link/logout', { method: 'POST' })).status, 403);
+  const bad = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: 'http://evil.com' } });
+  assert.match(String(await new Promise((r) => bad.on('error', r))), /403/);
+  ws = new WebSocket(app.url.replace('http', 'ws') + '/ws', { headers: { origin: app.url } });
+  ws.on('message', (d) => events.push(JSON.parse(d)));
+  await new Promise((r) => ws.on('open', r));
+});
+
+test('histórico: ordem, páginas, nomes e não lidas', async () => {
+  const c = chatOf('+5511912345671');
+  assert.equal(c.unread, 2);
+  assert.equal(c.last.text, 'Mensagem antiga 69');
+  assert.equal(boot.users.find((u) => u.id === c.peerId).contactName, 'Ana Souza');
+  const r = await ok('GET', `/chats/${c.id}/messages`);
+  assert.equal(r.messages.length, 50);
+  assert.equal(r.more, true);
+  const older = await ok('GET', `/chats/${c.id}/messages?before=${r.messages[0].id}`);
+  assert.deepEqual(older.messages.map((m) => m.text), Array.from({ length: 20 }, (_, i) => `Mensagem antiga ${i}`));
+  const g = boot.chats.find((x) => x.type === 'group');
+  assert.equal(g.name, 'Família');
+  assert.equal(g.members.length, 3);
+  assert.equal(g.role, 'admin');
+});
+
+test('texto: envio, ✓✓, repetição sem duplicar, resposta, edição e exclusão', async () => {
+  const c = chatOf('+5511912345671');
+  const clientId = uid();
+  const [a, b] = await Promise.all([0, 0].map(() => ok('POST', `/chats/${c.id}/messages`, { type: 'text', text: 'Oi *Ana*', clientId })));
+  assert.equal(a.id, b.id);
+  assert.equal((await ok('POST', `/chats/${c.id}/messages`, { type: 'text', text: 'Oi *Ana*', clientId })).id, a.id);
+  assert.equal(fake.calls.filter((x) => x[0] === 'sendMessage' && x[2].text === 'Oi *Ana*').length, 1);
+  assert.equal(lastCall('sendMessage')[1], ANA);
+  const key = fake.sent.at(-1).key;
+  await until(() => events.some((e) => e.t === 'ticks' && e.ticks[a.id] === 'sent'));
+  fake.sock.emit('messages.update', [{ key, update: { status: 3 } }]);
+  fake.sock.emit('messages.update', [{ key, update: { status: 4 } }]);
+  fake.sock.emit('messages.update', [{ key, update: { status: 3 } }]);
+  assert.equal((await page(c)).at(-1).tick, 'read');
+
+  const quoted = fake.sent.at(-1);
+  const m = await receive(ANA, { text: 'Tudo bem?' }, { quoted, name: 'Aninha' });
+  let last = (await page(c)).at(-1);
+  assert.equal(last.reply.id, a.id);
+  const back = await send(c, { type: 'text', text: 'Tudo!', replyTo: last.id });
+  assert.equal(back.reply.text, 'Tudo bem?');
+  assert.equal(fake.sent.at(-1).message.extendedTextMessage.contextInfo.stanzaId, m.key.id);
+
+  await ok('PATCH', `/messages/${back.id}`, { text: 'Tudo ótimo!' });
+  assert.equal((await page(c)).at(-1).text, 'Tudo ótimo!');
+  fake.sock.emit('messages.update', [{ key: m.key, update: { message: { editedMessage: { message: { conversation: 'Tudo bem com você?' } } } } }]);
+  last = (await page(c)).find((x) => x.text === 'Tudo bem com você?');
+  assert.ok(last.editedAt);
+  fake.sock.emit('messages.update', [{ key: { ...m.key, fromMe: false }, update: { message: null, messageStubType: 1 } }]);
+  assert.equal((await page(c)).find((x) => x.id === last.id).deleted, true);
+  await ok('POST', '/messages/delete', { ids: [back.id], forAll: true });
+  assert.ok(lastCall('sendMessage')[2].delete);
+  assert.equal((await page(c)).at(-1).deleted, true);
+});
+
+test('não lidas: conta, marca como lida aqui e em outro aparelho', async () => {
+  const c = chatOf('+5511912345671');
+  await ok('POST', `/chats/${c.id}/read`);
+  const msgs = [];
+  for (const t of ['a1', 'a2', 'a3']) msgs.push(await receive(ANA, { text: t }));
+  await until(() => events.findLast((e) => e.t === 'message').unread === 3);
+  fake.sock.emit('messages.update', [{ key: msgs[1].key, update: { status: 4 } }]);
+  await until(() => events.findLast((e) => e.t === 'read').unread === 1);
+  await ok('POST', `/chats/${c.id}/read`);
+  assert.deepEqual(lastCall('readMessages')[1].map((k) => k.id), [msgs[2].key.id]);
+  assert.equal((await ok('GET', `/chats/${c.id}`)).chat.unread, 0);
+});
+
+test('a mesma pessoa pelo número e pelo código interno é uma conversa só', async () => {
+  const c = chatOf('+5511912345671');
+  await receive(ANA_LID, { text: 'vim pelo lid' });
+  assert.equal((await page(c)).at(-1).text, 'vim pelo lid');
+  // Pessoa que só depois se descobre ser alguém conhecido.
+  await receive('100000000000003@lid', { text: 'quem sou eu?' });
+  await receive(BIA, { text: 'sou a Bia' });
+  fake.sock.emit('lid-mapping.update', { lid: '100000000000003@lid', pn: BIA });
+  await reload();
+  const bia = chatOf('+5521987654321');
+  assert.deepEqual((await page(bia)).map((m) => m.text), ['quem sou eu?', 'sou a Bia']);
+  assert.equal(bia.unread, 2);
+});
+
+test('reação, favorita, fixada, enquete e temporárias', async () => {
+  const c = chatOf('+5511912345671');
+  const m = await receive(ANA, { text: 'reaja' });
+  const { id } = (await page(c)).at(-1);
+  await ok('PUT', `/messages/${id}/reaction`, { emoji: '👍' });
+  fake.sock.emit('messages.reaction', [{ key: m.key, reaction: { text: '❤️', key: { remoteJid: ANA, fromMe: false, id: 'x' } } }]);
+  let v = (await page(c)).at(-1);
+  assert.deepEqual(v.reactions.map((r) => r.emoji).sort(), ['❤️', '👍'].sort());
+  await ok('PUT', `/messages/${id}/star`, { on: true });
+  assert.equal((await ok('GET', '/starred')).messages.length, 1);
+  await ok('PUT', `/messages/${id}/pin`, { secs: 86400 });
+  assert.equal((await ok('GET', `/chats/${c.id}`)).chat.pins.length, 1);
+
+  const poll = await send(c, { type: 'poll', text: 'Pizza?', meta: { options: ['Sim', 'Não'], multi: false } });
+  const key = fake.sent.at(-1).key;
+  await ok('PUT', `/messages/${poll.id}/vote`, { options: [1] });
+  assert.deepEqual(lastCall('sendMessage')[2].pollVote.selectedOptions, ['Não']);
+  fake.sock.emit('messages.update', [{ key, update: { pollUpdates: [{ pollUpdateMessageKey: { remoteJid: ANA, fromMe: false, id: 'v' }, vote: { selectedOptions: [crypto.createHash('sha256').update('Sim').digest()] } }] } }]);
+  v = (await page(c)).at(-1);
+  assert.deepEqual(v.votes.map((x) => x.opt).sort(), [0, 1]);
+
+  await ok('PATCH', `/chats/${c.id}`, { disappear: 86400 });
+  const t = await send(c, { type: 'text', text: 'some logo' });
+  assert.equal(t.expiresAt, t.createdAt + 864e5);
+  await ok('PATCH', `/chats/${c.id}`, { disappear: 0 });
+});
+
+test('mídia: recebe, baixa só quando pedida, envia e não executa HTML', async () => {
+  const c = chatOf('+5511912345671');
+  const jpg = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#0a0' } }).jpeg().toBuffer();
+  await receive(ANA, { image: jpg, caption: 'olha' });
+  const m = (await page(c)).at(-1);
+  assert.equal(m.type, 'image');
+  const got = await req('GET', `/files/${m.media.id}`);
+  assert.equal(got.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(got.body, jpg);
+
+  const png = await sharp({ create: { width: 300, height: 200, channels: 4, background: '#00f' } }).png().toBuffer();
+  const up = await ok('POST', '/files?name=a.png', png, { 'content-type': 'image/png' });
+  const s = await send(c, { type: 'image', media: up.id, text: 'eu' });
+  assert.equal(s.meta.w, 300);
+  assert.equal((await req('GET', `/files/${s.media.id}`)).body.length, png.length);
+  const st = await send(c, { type: 'sticker', media: up.id });
+  assert.equal(st.type, 'sticker');
+  assert.equal((await sharp((await req('GET', `/files/${st.media.id}`)).body).metadata()).format, 'webp');
+  await ok('PUT', `/stickers/${st.media.id}`, { on: true });
+  await ok('PUT', `/stickers/${st.media.id}`, { on: true });
+  assert.equal((await ok('GET', '/stickers')).length, 1);
+
+  await receive(ANA, { document: Buffer.from('<script>alert(1)</script>'), mimetype: 'text/html', fileName: 'x.html' });
+  const d = (await page(c)).at(-1);
+  const file = await req('GET', `/files/${d.media.id}`);
+  assert.equal(file.headers.get('content-type'), 'application/octet-stream');
+  assert.match(file.headers.get('content-disposition'), /^attachment/);
+
+  await receive(ANA, { image: jpg, viewOnce: true });
+  const o = (await page(c)).at(-1);
+  assert.equal(o.viewOnce, true);
+  assert.equal(o.media, null);
+  assert.equal((await req('GET', `/files/m${o.id}`)).status, 404);
+  assert.equal((await req('GET', '/files/..%2f..%2flogin.db')).status, 404);
+});
+
+test('grupo: menção, avisos, membros, convite e ✓✓ só com todos', async () => {
+  await reload();
+  const g = boot.chats.find((c) => c.type === 'group');
+  const bia = boot.users.find((u) => u.phone === '+5521987654321');
+  const m = await send(g, { type: 'text', text: `Oi @[${bia.id}]`, meta: { mentions: [bia.id] } });
+  assert.equal(lastCall('sendMessage')[2].text, 'Oi @5521987654321');
+  assert.deepEqual(lastCall('sendMessage')[2].mentions, [BIA]);
+  assert.equal(m.text, `Oi @[${bia.id}]`);
+  const { key } = fake.sent.at(-1);
+  const t = Math.floor(Date.now() / 1000);
+  fake.sock.emit('message-receipt.update', [{ key, receipt: { userJid: ANA, readTimestamp: t } }]);
+  assert.notEqual((await page(g)).at(-1).tick, 'read');
+  fake.sock.emit('message-receipt.update', [{ key, receipt: { userJid: BIA, readTimestamp: t } }]);
+  assert.equal((await page(g)).at(-1).tick, 'read');
+  assert.equal((await ok('GET', `/messages/${m.id}/info`)).rows.filter((r) => r.readAt).length, 2);
+
+  fake.sock.emit('messages.upsert', { type: 'notify', messages: [stub(GROUP, ANA, 'GROUP_CHANGE_SUBJECT', ['Família 2'])] });
+  assert.equal((await page(g)).at(-1).meta.event, 'renamed');
+  await ok('PATCH', `/chats/${g.id}/members/${bia.id}`, { role: 'admin' });
+  assert.equal((await ok('GET', `/chats/${g.id}`)).chat.members.find((x) => x.id === bia.id).role, 'admin');
+  assert.equal((await ok('GET', `/chats/${g.id}/invite`)).link, 'https://chat.whatsapp.com/ConviteDeTeste1234');
+  const n = await ok('POST', '/chats/group', { name: 'Novo', members: [bia.id] });
+  assert.equal(n.chat.members.length, 2);
+  await ok('DELETE', `/chats/${n.chat.id}/members/${boot.me.id}`);
+  assert.equal((await ok('GET', `/chats/${n.chat.id}`)).chat.left, true);
+});
+
+test('status, contatos, bloqueio, privacidade e chamada', async () => {
+  await receive(ANA, { text: 'meu status' }, { chat: 'status@broadcast', backgroundColor: '#ff0000', font: 0 });
+  let s = (await reload()).statuses[0];
+  assert.equal(s.text, 'meu status');
+  assert.equal(s.seen, false);
+  await ok('POST', `/statuses/${s.id}/view`);
+  assert.equal(lastCall('readMessages')[1][0].remoteJid, 'status@broadcast');
+  const mine = await ok('POST', '/statuses', { type: 'text', text: 'oi mundo', bg: '#112233' });
+  assert.equal(mine.bg, '#112233');
+  assert.ok(lastCall('sendMessage')[3].statusJidList.includes(ANA));
+  fake.sock.emit('message-receipt.update', [{ key: { remoteJid: 'status@broadcast', id: fake.sent.at(-1).key.id, fromMe: true }, receipt: { userJid: ANA, readTimestamp: 1800000000 } }]);
+  s = (await reload()).statuses.find((x) => x.id === mine.id);
+  assert.equal(s.views.length, 1);
+  const c = chatOf('+5511912345671');
+  await ok('POST', `/chats/${c.id}/messages`, { text: 'amei', statusId: boot.statuses[0].id, clientId: uid() });
+  assert.equal((await page(c)).at(-1).meta.status.text, 'meu status');
+
+  assert.equal((await ok('GET', '/lookup?phone=' + encodeURIComponent('+5511900000000'))).user, null);
+  await ok('POST', '/contacts', { name: 'Caio', phone: '+5531988887777' });
+  assert.equal((await reload()).contacts.some((x) => x.name === 'Caio'), true);
+  assert.equal((await req('POST', '/contacts', { name: 'X', phone: '988887777' })).status, 400);
+  await ok('PUT', `/blocks/${c.peerId}`, { on: true });
+  assert.deepEqual(lastCall('updateBlockStatus').slice(1), [ANA, 'block']);
+  await ok('PUT', `/blocks/${c.peerId}`, { on: false });
+  await ok('PATCH', '/me', { privacy: { lastSeen: 'none', readReceipts: false } });
+  assert.equal((await reload()).me.privacy.lastSeen, 'none');
+
+  const call = { id: 'C1', from: ANA_LID, chatId: ANA, date: new Date(), isVideo: true, offline: false };
+  fake.sock.emit('call', [{ ...call, status: 'offer' }]);
+  assert.equal((await until(() => events.find((e) => e.t === 'call'))).userId, c.peerId);
+  await ok('POST', '/calls/C1/reject');
+  assert.deepEqual(lastCall('rejectCall').slice(1), ['C1', ANA_LID]);
+  fake.sock.emit('messages.upsert', { type: 'notify', messages: [stub(ANA, null, 'CALL_MISSED_VIDEO')] });
+  assert.equal((await ok('GET', '/calls')).messages.length, 1);
+});
+
+test('queda: avisa para tentar de novo com o mesmo id; recusa do WhatsApp não fica repetindo', async () => {
+  const c = chatOf('+5511912345671');
+  const clientId = uid();
+  const body = { type: 'text', text: 'na queda', clientId };
+  fake.fail = Object.assign(new Error('Connection Closed'), { output: { statusCode: 428 } });
+  assert.equal((await req('POST', `/chats/${c.id}/messages`, body)).status, 503);
+  const id1 = lastCall('sendMessage')[3].messageId;
+  fake.fail = null;
+  await ok('POST', `/chats/${c.id}/messages`, body);
+  assert.equal(lastCall('sendMessage')[3].messageId, id1);
+  fake.fail = Object.assign(new Error('not-allowed'), { output: { statusCode: 403 } });
+  assert.equal((await req('POST', `/chats/${c.id}/messages`, { ...body, clientId: uid() })).status, 400);
+  fake.fail = null;
+  fake.sock.drop(428);
+  assert.equal((await req('POST', `/chats/${c.id}/messages`, { ...body, clientId: uid() })).status, 503);
+  assert.equal((await ok('GET', '/bootstrap')).link, 'offline');
+  fake.sock.open();
+});
+
+test('desconectar pelo celular pede outro QR; sair apaga tudo daqui', async () => {
+  fake.sock.drop(401);
+  const l = await until(async () => { const r = (await req('GET', '/link')).body; return r.status === 'qr' && r; });
+  assert.match(l.notice, /desconectado/);
+  assert.equal((await req('GET', '/bootstrap')).status, 401);
+  fake.sock.pair();
+  await until(async () => (await req('GET', '/link')).body.status === 'open');
+  assert.ok((await reload()).chats.length > 1, 'a mesma conta reaproveita o que já estava aqui');
+  await ok('POST', '/link/logout');
+  await until(async () => (await req('GET', '/link')).body.status === 'qr');
+  fake.sock.pair();
+  await until(async () => (await req('GET', '/link')).body.status === 'open');
+  boot = await ok('GET', '/bootstrap');
+  assert.equal(boot.chats.filter((c) => c.type === 'direct').length, 0);
+  assert.equal(fs.readdirSync(path.join(process.env.DATA_DIR, 'media')).length, 0);
   });
-  await new Promise((r) => proc.stdout.on('data', (d) => String(d).includes('MyMSS') && r()));
-});
-after(() => {
-  proc.kill();
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-class User {
-  async req(method, url, body, headers = {}) {
-    const raw = body instanceof Buffer;
-    const r = await fetch(base + '/api' + url, {
-      method, body: raw ? body : body && JSON.stringify(body),
-      headers: { 'x-mss': '1', ...(raw ? {} : { 'content-type': 'application/json' }), cookie: this.cookie ?? '', ...headers },
-    });
-    const type = r.headers.get('content-type') || '';
-    return { status: r.status, headers: r.headers, cookie: r.headers.get('set-cookie'), body: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
-  }
-  async ok(...a) {
-    const r = await this.req(...a);
-    assert.equal(r.status, 200, `${a[0]} ${a[1]}: ${JSON.stringify(r.body)}`);
-    return r.body;
-  }
-  async no(status, ...a) {
-    const r = await this.req(...a);
-    assert.equal(r.status, status, `${a[0]} ${a[1]}: ${JSON.stringify(r.body)}`);
-    return r.body;
-  }
-  async login(phone, name) {
-    const { devCode } = await this.ok('POST', '/auth/code', { phone });
-    const r = await this.req('POST', '/auth/login', { phone, code: devCode });
-    assert.equal(r.status, 200);
-    this.cookie = r.cookie.split(';')[0];
-    this.phone = phone;
-    this.id = (await this.ok('PATCH', '/me', { name })).id;
-    return this;
-  }
-  async ws() {
-    this.events = [];
-    this.waiters = [];
-    this.sock = new WebSocket(base.replace('http', 'ws') + '/ws', { headers: { cookie: this.cookie, origin: base } });
-    this.sock.on('message', (m) => {
-      this.events.push(JSON.parse(m));
-      this.waiters.forEach((w) => w());
-    });
-    await new Promise((r, j) => this.sock.once('open', r).once('error', j));
-    this.sock.send('{"t":"active","on":true}');
-  }
-  /** Consome o próximo evento que combine. */
-  async ev(t, pred = () => true) {
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-      const i = this.events.findIndex((e) => e.t === t && pred(e));
-      if (i >= 0) return this.events.splice(i, 1)[0];
-      await new Promise((r) => {
-        this.waiters = [r];
-        setTimeout(r, 200);
-      });
-    }
-    assert.fail(`evento ${t} não chegou`);
-  }
-  rid = 0;
-  async rpc(t, data) {
-    const rid = ++this.rid;
-    this.sock.send(JSON.stringify({ t, rid, ...data }));
-    return this.ev('reply', (e) => e.rid === rid);
-  }
-  text = (chat, text, extra) => this.ok('POST', `/chats/${chat}/messages`, { text, ...extra });
-}
-let ana, bia, caio, dm;
-
-test('login exige número completo e código certo', async () => {
-  const x = new User();
-  for (const phone of ['11912345678', '+55912345678', '+5511', 'abc', '', null]) await x.no(400, 'POST', '/auth/code', { phone });
-  const { devCode } = await x.ok('POST', '/auth/code', { phone: '+55 (11) 91234-0000' });
-  await x.no(429, 'POST', '/auth/code', { phone: '+5511912340000' });
-  await x.no(400, 'POST', '/auth/login', { phone: '+5511912340000', code: devCode === '000000' ? '111111' : '000000' });
-  await x.no(401, 'GET', '/bootstrap');
-  const r = await fetch(base + '/api/auth/code', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-  assert.equal(r.status, 403);
-  ana = await new User().login('+5511912345678', 'Ana');
-  bia = await new User().login('+5521987654321', 'Bia');
-  caio = await new User().login('+351912345678', 'Caio');
-});
-
-test('contato, mensagem, entregue e lida', async () => {
-  await ana.ok('POST', '/contacts', { phone: bia.phone, name: 'Bia Trabalho' });
-  const r = await ana.ok('POST', '/chats/direct', { phone: bia.phone });
-  dm = r.chat.id;
-  assert.equal(r.users.find((u) => u.id === bia.id).contactName, 'Bia Trabalho');
-  assert.equal((await bia.ok('GET', '/bootstrap')).chats.length, 0);
-  await ana.ws();
-  const m = await ana.text(dm, 'oi', { clientId: 'c1' });
-  assert.equal(m.tick, 'sent');
-  assert.equal((await ana.text(dm, 'oi', { clientId: 'c1' })).id, m.id);
-  await bia.ws();
-  assert.equal((await ana.ev('ticks')).ticks[m.id], 'delivered');
-  const b = await bia.ok('GET', '/bootstrap');
-  assert.equal(b.chats[0].unread, 1);
-  assert.equal(b.users.find((u) => u.id === ana.id).phone, '+5511912345678');
-  await bia.ok('POST', `/chats/${dm}/read`);
-  assert.equal((await ana.ev('ticks')).ticks[m.id], 'read');
-  await caio.no(404, 'GET', `/chats/${dm}/messages`);
-  await caio.no(404, 'PATCH', `/messages/${m.id}`, { text: 'x' });
-});
-
-test('editar, reagir, responder, favoritar, fixar, apagar', async () => {
-  const m = await ana.text(dm, 'original');
-  await bia.ev('message', (e) => e.message.id === m.id);
-  await bia.no(403, 'PATCH', `/messages/${m.id}`, { text: 'hack' });
-  await ana.ok('PATCH', `/messages/${m.id}`, { text: 'editada' });
-  const up = await bia.ev('message:update', (e) => e.message.id === m.id && e.message.editedAt);
-  assert.equal(up.message.text, 'editada');
-  await bia.no(400, 'PUT', `/messages/${m.id}/reaction`, { emoji: '<b>' });
-  await bia.ok('PUT', `/messages/${m.id}/reaction`, { emoji: '❤️' });
-  await ana.ev('message:update', (e) => e.message.reactions[0]?.emoji === '❤️');
-  const rep = await bia.text(dm, 'resposta', { replyTo: m.id });
-  assert.equal(rep.reply.text, 'editada');
-  await ana.ok('PUT', `/messages/${m.id}/star`, { on: true });
-  assert.equal((await ana.ok('GET', '/starred')).messages.length, 1);
-  assert.equal((await bia.ok('GET', '/starred')).messages.length, 0);
-  await ana.ok('PUT', `/messages/${m.id}/pin`, { secs: 86400 });
-  assert.equal((await bia.ok('GET', `/chats/${dm}`)).chat.pins[0].id, m.id);
-  assert.equal((await bia.ok('GET', '/search?q=EDIT')).messages.length, 1);
-  await bia.no(403, 'POST', '/messages/delete', { ids: [m.id], forAll: true });
-  await ana.ok('POST', '/messages/delete', { ids: [m.id], forAll: true });
-  const list = (await bia.ok('GET', `/chats/${dm}/messages`)).messages;
-  assert.equal(list.find((x) => x.id === m.id).deleted, true);
-  assert.equal(list.find((x) => x.id === rep.id).reply.deleted, true);
-  await bia.ok('POST', '/messages/delete', { ids: [rep.id] });
-  assert.ok(!(await bia.ok('GET', `/chats/${dm}/messages`)).messages.some((x) => x.id === rep.id));
-  assert.ok((await ana.ok('GET', `/chats/${dm}/messages`)).messages.some((x) => x.id === rep.id));
-});
-
-test('arquivos: acesso, tipos perigosos e visualização única', async () => {
-  const f = await ana.ok('POST', '/files?name=foto.png', Buffer.from('fake'), { 'content-type': 'image/png' });
-  await bia.no(404, 'GET', `/files/${f.id}`);
-  await bia.no(400, 'POST', `/chats/${dm}/messages`, { type: 'image', media: f.id });
-  await ana.ok('POST', `/chats/${dm}/messages`, { type: 'image', media: f.id, text: 'legenda' });
-  const got = await bia.req('GET', `/files/${f.id}`);
-  assert.equal(got.body.toString(), 'fake');
-  await caio.no(404, 'GET', `/files/${f.id}`);
-  const h = await ana.ok('POST', '/files?name=x.html', Buffer.from('<script>'), { 'content-type': 'text/html' });
-  const hr = await ana.req('GET', `/files/${h.id}`);
-  assert.equal(hr.headers.get('content-type'), 'application/octet-stream');
-  assert.match(hr.headers.get('content-disposition'), /^attachment/);
-  const o = await ana.ok('POST', '/files?name=o.png', Buffer.from('once'), { 'content-type': 'image/png' });
-  const m = await ana.ok('POST', `/chats/${dm}/messages`, { type: 'image', media: o.id, viewOnce: true });
-  assert.equal((await bia.ok('GET', `/chats/${dm}/messages`)).messages.at(-1).media, null);
-  await bia.no(404, 'GET', `/files/${o.id}`);
-  assert.equal((await bia.ok('POST', `/messages/${m.id}/open`)).id, o.id);
-  assert.equal((await bia.req('GET', `/files/${o.id}`)).status, 200);
-  await bia.no(410, 'POST', `/messages/${m.id}/open`);
-  await bia.no(400, 'POST', '/forward', { ids: [m.id], chatIds: [dm] });
-});
-
-test('bloqueio e privacidade', async () => {
-  await bia.ok('PUT', `/blocks/${ana.id}`, { on: true });
-  bia.events.length = 0;
-  const m = await ana.text(dm, 'você me lê?');
-  assert.equal(m.tick, 'sent');
-  assert.ok(!(await bia.ok('GET', `/chats/${dm}/messages`)).messages.some((x) => x.id === m.id));
-  await bia.no(403, 'POST', `/chats/${dm}/messages`, { text: 'oi' });
-  await bia.ok('PUT', `/blocks/${ana.id}`, { on: false });
-  await bia.ok('PATCH', '/me', { privacy: { about: 'none', lastSeen: 'contacts', readReceipts: false } });
-  const v = (await ana.ok('GET', `/lookup?phone=${encodeURIComponent(bia.phone)}`)).user;
-  assert.equal(v.about, '');
-  assert.equal(v.lastSeen, null);
-  const n = await ana.text(dm, 'sem confirmação');
-  await bia.ok('POST', `/chats/${dm}/read`);
-  const info = (await ana.ok('GET', `/messages/${n.id}/info`)).rows[0];
-  assert.ok(info.deliveredAt);
-  assert.equal(info.readAt, null);
-  await bia.ok('PATCH', '/me', { privacy: { readReceipts: true, lastSeen: 'all' } });
-});
-
-test('grupos: papéis, convite, enquete, menção, saída', async () => {
-  const { chat } = await ana.ok('POST', '/chats/group', { name: 'Família', members: [bia.id] });
-  const g = chat.id;
-  await bia.no(403, 'POST', `/chats/${g}/members`, { ids: [caio.id] });
-  await bia.no(403, 'PATCH', `/chats/${g}`, { adminsSend: true });
-  assert.equal((await caio.ok('GET', `/invite/${chat.invite}`)).count, 2);
-  await caio.ok('POST', `/invite/${chat.invite}`);
-  await ana.ok('PATCH', `/chats/${g}`, { adminsSend: true });
-  await caio.no(403, 'POST', `/chats/${g}/messages`, { text: 'oi' });
-  await ana.ok('PATCH', `/chats/${g}`, { adminsSend: false, resetInvite: true });
-  await caio.no(404, 'GET', `/invite/${chat.invite}`);
-  const p = await ana.ok('POST', `/chats/${g}/messages`, { type: 'poll', text: 'Pizza?', meta: { options: ['Sim', 'Não', 'Sim'] } });
-  assert.deepEqual(p.meta.options, ['Sim', 'Não']);
-  await bia.ok('PUT', `/messages/${p.id}/vote`, { options: [0] });
-  await bia.no(400, 'PUT', `/messages/${p.id}/vote`, { options: [0, 1] });
-  await bia.no(400, 'PUT', `/messages/${p.id}/vote`, { options: [7] });
-  assert.deepEqual((await ana.ok('GET', `/chats/${g}/messages`)).messages.at(-1).votes, [{ userId: bia.id, opt: 0 }]);
-  const mm = await caio.ok('POST', `/chats/${g}/messages`, { text: `oi @[${ana.id}]`, meta: { mentions: [ana.id, 999] } });
-  assert.deepEqual(mm.meta.mentions, [ana.id]);
-  await ana.ok('DELETE', `/chats/${g}/members/${caio.id}`);
-  await caio.no(403, 'POST', `/chats/${g}/messages`, { text: 'ei' });
-  await ana.text(g, 'segredo');
-  assert.ok(!(await caio.ok('GET', `/chats/${g}/messages`)).messages.some((x) => x.text === 'segredo'));
-  await ana.ok('DELETE', `/chats/${g}/members/${ana.id}`);
-  assert.equal((await bia.ok('GET', `/chats/${g}`)).chat.role, 'admin');
-});
-
-test('encaminhar e mensagens temporárias', async () => {
-  const self = (await ana.ok('POST', '/chats/direct', { userId: ana.id })).chat;
-  assert.equal(self.peerId, ana.id);
-  const n = await ana.text(self.id, 'nota');
-  assert.equal(n.tick, 'read');
-  await caio.no(404, 'POST', '/forward', { ids: [n.id], chatIds: [dm] });
-  assert.equal((await ana.ok('POST', '/forward', { ids: [n.id], chatIds: [dm] })).sent, 1);
-  assert.equal((await bia.ok('GET', `/chats/${dm}/messages`)).messages.at(-1).forwarded, true);
-  await ana.ok('PATCH', `/chats/${dm}`, { disappear: 86400 });
-  assert.ok((await ana.text(dm, 'some')).expiresAt > Date.now());
-  await ana.ok('PATCH', `/chats/${dm}`, { disappear: 0 });
-});
-
-test('status só para contatos mútuos', async () => {
-  const s = await ana.ok('POST', '/statuses', { type: 'text', text: 'Bom dia', bg: '#aa3300' });
-  assert.equal((await bia.ok('GET', '/bootstrap')).statuses.length, 0);
-  await bia.no(404, 'POST', `/statuses/${s.id}/view`);
-  await bia.ok('POST', '/contacts', { phone: ana.phone, name: 'Aninha' });
-  assert.equal((await bia.ok('GET', '/bootstrap')).statuses.length, 1);
-  await bia.ok('POST', `/statuses/${s.id}/view`);
-  assert.equal((await ana.ok('GET', '/bootstrap')).statuses[0].views[0].userId, bia.id);
-  const r = await bia.ok('POST', `/chats/${dm}/messages`, { text: 'bom dia!', statusId: s.id });
-  assert.equal(r.meta.status.text, 'Bom dia');
-});
-
-test('chamadas: tocar, atender, sinalizar, recusar', async () => {
-  const start = (await ana.rpc('call:start', { chatId: dm, kind: 'video' })).data;
-  const ring = await bia.ev('call:ring');
-  assert.equal(ring.call.id, start.call.id);
-  const j = (await bia.rpc('call:join', { callId: ring.call.id })).data;
-  assert.deepEqual(j.peers, [ana.id]);
-  await ana.ev('call:joined');
-  bia.sock.send(JSON.stringify({ t: 'call:signal', callId: ring.call.id, to: ana.id, data: { x: 1 } }));
-  assert.deepEqual((await ana.ev('call:signal')).data, { x: 1 });
-  bia.sock.send(JSON.stringify({ t: 'call:leave', callId: ring.call.id }));
-  await ana.ev('call:end');
-  assert.equal((await ana.ok('GET', '/calls')).messages[0].meta.state, 'ended');
-  const again = (await ana.rpc('call:start', { chatId: dm, kind: 'audio' })).data;
-  await bia.rpc('call:decline', { callId: again.call.id });
-  assert.equal((await ana.ev('call:end')).reason, 'declined');
-});
-
-test('websocket recusa outra origem', async () => {
-  const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { headers: { cookie: ana.cookie, origin: 'https://evil.example' } });
-  await new Promise((r) => ws.once('error', r));
-});
-
-test('PIN, troca de número, sessões e exclusão da conta', async () => {
-  await caio.ok('PUT', '/me/pin', { pin: '123456' });
-  const { devCode } = await caio.ok('POST', '/auth/code', { phone: '+351961234567' });
-  await caio.ok('POST', '/me/phone', { phone: '+351961234567', code: devCode });
-  const again = new User();
-  const c2 = (await again.ok('POST', '/auth/code', { phone: '+351961234567' })).devCode;
-  assert.equal((await again.ok('POST', '/auth/login', { phone: '+351961234567', code: c2 })).needPin, true);
-  await again.no(400, 'POST', '/auth/login', { phone: '+351961234567', code: c2, pin: '000000' });
-  const r = await again.req('POST', '/auth/login', { phone: '+351961234567', code: c2, pin: '123456' });
-  again.cookie = r.cookie.split(';')[0];
-  const s = await again.ok('GET', '/sessions');
-  assert.equal(s.length, 2);
-  await again.ok('DELETE', `/sessions/${s.find((x) => !x.current).id}`);
-  await caio.no(401, 'GET', '/bootstrap');
-  await again.no(400, 'DELETE', '/me', { phone: '+5511912345678' });
-  await again.ok('DELETE', '/me', { phone: '+351961234567' });
-  await again.no(401, 'GET', '/bootstrap');
-  ana.sock.close();
-  bia.sock.close();
-});

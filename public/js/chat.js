@@ -6,7 +6,6 @@ import { bubble, viewer } from './bubble.js';
 import { composer } from './composer.js';
 import { contactDialog, forwardDialog, muteMenu } from './dialogs.js';
 import { emojiPanel } from './emoji.js';
-import { startCall } from './calls.js';
 
 let current = null;
 export const currentChat = () => current;
@@ -26,7 +25,7 @@ export function openChat(chat, root, ui) {
   current?.destroy();
   let msgs = [];
   let more = false, newer = false, loading = false, alive = true, term = '';
-  let unreadFrom = null;
+  let unreadFrom = null, asked = false;
   const unreadAtOpen = chat.unread;
   const selected = new Map();
   let selecting = false;
@@ -37,7 +36,6 @@ export function openChat(chat, root, ui) {
   const title = h('b');
   const sub = h('small');
   const ava = h('span');
-  const callBtns = h('span.call-btns');
   const head = h('header.chat-head');
   const pins = h('div.pins', { hidden: true });
   const banner = h('div.banner', { hidden: true });
@@ -65,9 +63,7 @@ export function openChat(chat, root, ui) {
     sub.textContent = presence(x);
     sub.className = typingText(x) ? 'live' : '';
     ava.replaceChildren(chatAvatar(x, 40));
-    const callable = x.type === 'group' ? !x.left && x.members.length > 1 : x.peerId !== state.me.id && !user(x.peerId).deleted;
-    callBtns.replaceChildren(...(callable ? [iconBtn('video', 'Chamada de vídeo', () => startCall(x.id, 'video')), iconBtn('phone', 'Chamada de voz', () => startCall(x.id, 'audio'))] : []));
-    if (!head.contains(title)) head.replaceChildren(iconBtn('arrow-left', 'Voltar', ui.back, { class: 'back' }), h('button.chat-id', { type: 'button', onclick: () => ui.info(c()) }, ava, h('span', title, sub)), callBtns, iconBtn('ellipsis-vertical', 'Mais opções', headMenu));
+    if (!head.contains(title)) head.replaceChildren(iconBtn('arrow-left', 'Voltar', ui.back, { class: 'back' }), h('button.chat-id', { type: 'button', onclick: () => ui.info(c()) }, ava, h('span', title, sub)), iconBtn('ellipsis-vertical', 'Mais opções', headMenu));
   }
   function headMenu(e) {
     const x = c();
@@ -100,7 +96,7 @@ export function openChat(chat, root, ui) {
   function paintFoot() {
     const x = c();
     const u = x.type === 'direct' ? user(x.peerId) : null;
-    const lock = x.left ? 'Você não participa mais deste grupo.' : x.adminsSend && x.role !== 'admin' ? 'Só admins podem enviar mensagens.' : u?.deleted ? 'Esta conta foi excluída.' : null;
+    const lock = x.left ? 'Você não participa mais deste grupo.' : x.adminsSend && x.role !== 'admin' ? 'Só admins podem enviar mensagens.' : null;
     const state_ = lock || (u?.blocked ? 'blocked' : 'open');
     if (foot.dataset.state === state_) return;
     foot.dataset.state = state_;
@@ -111,7 +107,7 @@ export function openChat(chat, root, ui) {
   function paintBanner() {
     const x = c();
     const u = x.type === 'direct' && user(x.peerId);
-    const stranger = u && x.peerId !== state.me.id && !u.contactName && !u.blocked && !u.deleted;
+    const stranger = u && u.phone && x.peerId !== state.me.id && !u.contactName && !u.blocked;
     banner.hidden = !stranger;
     if (stranger) banner.replaceChildren(h('span', pushName(x.peerId) ? `${pushName(x.peerId)} não está nos seus contatos` : 'Número fora dos seus contatos'), h('button.btn.sm', { type: 'button', onclick: () => contactDialog({ phone: u.phone, name: u.name }) }, 'Adicionar'), h('button.btn.sm.danger', { type: 'button', onclick: () => blockUser(x.peerId) }, 'Bloquear'));
   }
@@ -127,7 +123,6 @@ export function openChat(chat, root, ui) {
   /* lista */
   const cb = {
     openUser: ui.openUser, jump, retry, discard,
-    call: (m) => startCall(chat.id, m.meta.kind),
     reactions: (m) => dialog('Reações', m.reactions.map((r) => h('button.row', { type: 'button', disabled: r.userId !== state.me.id, onclick: (e) => { attempt(() => api.put(`/messages/${m.id}/reaction`, { emoji: '' })); e.currentTarget.closest('dialog').close(); } }, userAvatar(r.userId, 38), h('span.row-main', h('b', nameOf(r.userId)), r.userId === state.me.id && h('small', 'Toque para remover')), h('span.emoji', r.emoji))), { cls: 'small' }),
     menu: msgMenu,
   };
@@ -147,7 +142,7 @@ export function openChat(chat, root, ui) {
   function render() {
     const all = newer ? msgs : [...msgs, ...pend()];
     list.replaceChildren();
-    if (!more) list.append(h('div.start', icon('shield', 16), 'As mensagens passam por conexão segura quando o site usa HTTPS e ficam guardadas no servidor do MyMSS.'));
+    if (!more && all.length) list.append(h('div.start', icon('smartphone', 16), asked ? 'Pedido enviado. Se o celular estiver ligado e com internet, as mensagens chegam em instantes.' : h('button.link', { type: 'button', onclick: async () => { if (await attempt(() => api.post(`/chats/${chat.id}/older`))) { asked = true; render(); list.scrollTop = 0; } } }, 'Buscar mensagens mais antigas no celular')));
     all.forEach((m, i) => append(m, all[i - 1]));
     if (!all.length && !loading) list.append(h('div.empty', h('p', 'Nenhuma mensagem ainda.'), c().type === 'direct' && !foot.dataset.locked && h('button.btn', { type: 'button', onclick: () => submit(chat.id, { type: 'text', text: '👋' }) }, 'Mandar um 👋')));
   }
@@ -233,7 +228,7 @@ export function openChat(chat, root, ui) {
         const secs = m.pinned ? 0 : await chooseBox('Fixar por', [[86400, '24 horas'], [604800, '7 dias'], [2592000, '30 dias']], 604800);
         if (secs != null) attempt(() => api.put(`/messages/${m.id}/pin`, { secs }));
       }],
-      normal && mine && active && !m.viewOnce && ['text', 'image', 'video', 'document'].includes(m.type) && Date.now() - m.createdAt < 9e5 && ['pencil', 'Editar', () => box.edit(m)],
+      normal && mine && active && !m.viewOnce && m.type === 'text' && Date.now() - m.createdAt < 9e5 && ['pencil', 'Editar', () => box.edit(m)],
       normal && mine && ['info', 'Dados da mensagem', () => info(m)],
       ['square-check', 'Selecionar', () => { selecting = true; root.firstChild.classList.add('selecting'); toggle(m); }],
       ['trash-2', 'Apagar', () => remove([m]), 'danger'],
@@ -252,7 +247,7 @@ export function openChat(chat, root, ui) {
     const ch = c();
     const forAll = !ch.left && all.every((m) => !m.deleted && !['call', 'system'].includes(m.type) && ((m.senderId === state.me.id && Date.now() - m.createdAt < 60 * 36e5) || (ch.type === 'group' && ch.role === 'admin')));
     const run = (all_) => async () => { if (await attempt(() => api.post('/messages/delete', { ids: all.map((m) => m.id), forAll: all_ }))) endSelect(); };
-    dialog(`Apagar ${plural(all.length, 'mensagem', 'mensagens')}?`, h('p', forAll ? 'Apagar para todos remove a mensagem de todos os participantes.' : 'A mensagem some só para você.'), { cls: 'small', actions: [{ label: 'Cancelar' }, { label: 'Apagar para mim', kind: 'danger', run: run(false) }, ...(forAll ? [{ label: 'Apagar para todos', kind: 'danger', run: run(true) }] : [])] });
+    dialog(`Apagar ${plural(all.length, 'mensagem', 'mensagens')}?`, h('p', forAll ? 'Apagar para todos remove a mensagem de todos os participantes.' : 'A mensagem some só para você, também no celular.'), { cls: 'small', actions: [{ label: 'Cancelar' }, { label: 'Apagar para mim', kind: 'danger', run: run(false) }, ...(forAll ? [{ label: 'Apagar para todos', kind: 'danger', run: run(true) }] : [])] });
   }
   function toggle(m) {
     if (!m?.id || m.type === 'system') return;
@@ -349,11 +344,17 @@ export function openChat(chat, root, ui) {
     if (!r) return;
     const stick = atEnd();
     const y = list.scrollTop;
-    msgs = r.messages; more = r.more;
+    const from = r.messages[0]?.id ?? 0;
+    const kept = msgs.filter((m) => m.id < from);
+    msgs = [...kept, ...r.messages];
+    // Mensagens antigas podem ter chegado do celular antes da primeira que está na tela.
+    more = kept.length ? more || (await loadPage(`?before=${kept[0].id}`).catch(() => null))?.messages.length > 0 : r.more;
+    if (!alive) return;
     render();
     if (stick) scrollEnd(); else list.scrollTop = y;
     markRead(c());
   });
+  on('ws:history', () => { asked = false; });
   const editLast = () => { const m = msgs.findLast((x) => x.senderId === state.me.id && x.type === 'text' && !x.deleted && Date.now() - x.createdAt < 9e5); if (m) box.edit(m); };
   document.addEventListener('edit-last', editLast);
 
@@ -390,8 +391,8 @@ export async function disappearing(x) {
   if (secs != null && secs !== x.disappear) attempt(() => api.patch(`/chats/${x.id}`, { disappear: secs }));
 }
 export async function clearChat(x, remove = false) {
-  if (await confirmBox(remove ? 'Apagar conversa?' : 'Limpar conversa?', 'As mensagens somem só para você. Os outros participantes continuam com as deles.', remove ? 'Apagar' : 'Limpar', 'danger')) attempt(() => api.post(`/chats/${x.id}/clear`, { remove }));
+  if (await confirmBox(remove ? 'Apagar conversa?' : 'Limpar conversa?', 'As mensagens somem do seu WhatsApp, também no celular. Os outros participantes continuam com as deles.', remove ? 'Apagar' : 'Limpar', 'danger')) attempt(() => api.post(`/chats/${x.id}/clear`, { remove }));
 }
 export async function blockUser(id) {
-  if (await confirmBox(`Bloquear ${nameOf(id)}?`, 'Essa pessoa não vai conseguir ligar, mandar mensagens nem ver seus dados.', 'Bloquear', 'danger')) attempt(() => api.put(`/blocks/${id}`, { on: true }), 'Bloqueado');
+  if (await confirmBox(`Bloquear ${nameOf(id)}?`, 'Essa pessoa não vai mais conseguir ligar nem mandar mensagens para você no WhatsApp.', 'Bloquear', 'danger')) attempt(() => api.put(`/blocks/${id}`, { on: true }), 'Bloqueado');
 }

@@ -142,7 +142,7 @@ export function composer(chat, { submit, edit }) {
   /** Mostra a prévia com legenda antes de enviar. */
   function sendFiles(files, asDoc = false) {
     if (!files.length) return;
-    const kind = (f) => (asDoc ? 'document' : /^image\/(jpeg|png|webp|gif|avif|bmp)/.test(f.type) ? 'image' : f.type.startsWith('video/') ? 'video' : f.type.startsWith('audio/') ? 'audio' : 'document');
+    const kind = (f) => (asDoc ? 'document' : /^image\/(jpeg|png|webp|avif|bmp)/.test(f.type) ? 'image' : f.type === 'video/mp4' ? 'video' : f.type.startsWith('audio/') ? 'audio' : 'document');
     const urls = files.map((f) => URL.createObjectURL(f));
     const cap = h('input', { placeholder: 'Legenda (opcional)', 'aria-label': 'Legenda', maxLength: 1000 });
     const single = files.length === 1 && ['image', 'video'].includes(kind(files[0]));
@@ -159,10 +159,10 @@ export function composer(chat, { submit, edit }) {
         let blob = f;
         let meta = {};
         if (type === 'image') {
-          const r = f.type === 'image/gif' ? null : await resizeImage(f, hd.checked ? 4096 : 1600, { quality: hd.checked ? 0.92 : 0.82 }).catch(() => null);
-          if (r) { blob = r.blob; meta = { w: r.w, h: r.h }; } else meta = await size(urls[i], 'img');
-        } else if (type === 'video') meta = await size(urls[i], 'video');
-        else if (type === 'audio') meta = { voice: false, duration: (await size(urls[i], 'audio')).duration };
+          const r = await resizeImage(f, hd.checked ? 4096 : 1600, { quality: hd.checked ? 0.92 : 0.82 }).catch(() => null);
+          if (r) { blob = r.blob; meta = { w: r.w, h: r.h }; } else meta = await mediaSize(urls[i], 'img');
+        } else if (type === 'video') meta = await mediaSize(urls[i], 'video');
+        else if (type === 'audio') meta = { voice: false, duration: (await mediaSize(urls[i], 'audio')).duration };
         submit({ type, text, meta, viewOnce: single && once.checked, replyTo: i === 0 ? replying?.id : undefined }, { blob, name: f.name, reply: i === 0 ? replying : null });
       }
     };
@@ -246,12 +246,24 @@ export function composer(chat, { submit, edit }) {
   };
 }
 
-const size = (url, tag) =>
+/** Medidas da mídia e, para vídeo, uma miniatura (em base64) para aparecer na conversa. */
+export const mediaSize = (url, tag) =>
   new Promise((r) => {
     const el = tag === 'img' ? new Image() : document.createElement(tag);
-    const done = () => r({ w: el.naturalWidth || el.videoWidth || undefined, h: el.naturalHeight || el.videoHeight || undefined, duration: Number.isFinite(el.duration) ? el.duration : undefined });
-    el.onload = el.onloadedmetadata = el.onerror = done;
-    if (tag !== 'img') el.preload = 'metadata';
-    setTimeout(done, 4000);
+    const done = () => {
+      const [w, h2] = [el.naturalWidth || el.videoWidth, el.naturalHeight || el.videoHeight];
+      const out = { w: w || undefined, h: h2 || undefined, duration: Number.isFinite(el.duration) ? el.duration : undefined };
+      if (tag === 'video' && w && el.readyState >= 2) {
+        const k = 200 / Math.max(w, h2);
+        const c = h('canvas', { width: Math.round(w * k), height: Math.round(h2 * k) });
+        try { c.getContext('2d').drawImage(el, 0, 0, c.width, c.height); out.thumb = c.toDataURL('image/jpeg', 0.6).split(',')[1]; } catch { /* segue sem miniatura */ }
+      }
+      r(out);
+    };
+    el.onerror = done;
+    if (tag === 'img') el.onload = done;
+    else if (tag === 'audio') { el.preload = 'metadata'; el.onloadedmetadata = done; }
+    else { el.preload = 'auto'; el.muted = true; el.onloadeddata = () => { el.onseeked = done; el.currentTime = Math.min(0.1, (el.duration || 1) / 2); }; }
+    setTimeout(done, 5000);
     el.src = url;
   });

@@ -2,13 +2,13 @@ import { attempt, clock, dialog, fmtPhone, h, icon, iconBtn, listTime, menu, men
 import { api, connect } from './api.js';
 import { avatar, callText, chatAvatar, chatTitle, isMuted, nameOf, on, putUsers, snippet, state, tickIcon, user } from './store.js';
 import { fetchChat, load, openDirect, restoreOutbox, typingText } from './sync.js';
-import { login, setup } from './login.js';
+import { login } from './login.js';
 import { clearChat, currentChat, openChat } from './chat.js';
 import { infoPane } from './info.js';
 import { joinInvite, muteMenu, newChat, openPhone, contactDialog } from './dialogs.js';
 import { statusGroups, statusPane, textStatus } from './status.js';
-import { enablePush, settingsPane } from './settings.js';
-import { startCall } from './calls.js';
+import { settingsPane } from './settings.js';
+import './calls.js';
 
 const root = document.getElementById('app');
 const TABS = [['chats', 'message-circle', 'Conversas'], ['status', 'circle-dashed', 'Status'], ['calls', 'phone', 'Ligações'], ['settings', 'settings', 'Ajustes']];
@@ -18,7 +18,8 @@ const listPane = h('section.pane');
 const main = h('main.main');
 const side = h('div.side');
 const nav = h('nav.nav', { 'aria-label': 'Principal' });
-const offline = h('div.offline', { hidden: true, role: 'status' }, 'Sem conexão. Tentando reconectar…');
+const offline = h('div.offline', { hidden: true, role: 'status' });
+const syncing = h('div.offline.syncing', { hidden: true, role: 'status' });
 
 /* ---------- navegação: o botão voltar do celular funciona ---------- */
 function apply() {
@@ -84,7 +85,7 @@ document.addEventListener('save-contact', (e) => contactDialog(e.detail));
 document.addEventListener('repaint', () => paintPane());
 
 function empty() {
-  main.replaceChildren(h('div.welcome', h('img', { src: '/icon.svg', alt: '' }), h('h2', 'Suas conversas, no seu número'), h('p', 'Escolha uma conversa ou digite um número completo para começar.'), h('button.btn.primary', { type: 'button', onclick: newChat }, icon('plus', 18), 'Nova conversa')));
+  main.replaceChildren(h('div.welcome', h('img', { src: '/icon.svg', alt: '' }), h('h2', 'Suas conversas, no seu número'), h('p', 'Escolha uma conversa ou digite um número completo para começar. Para as outras pessoas, você aparece no WhatsApp de sempre.'), h('button.btn.primary', { type: 'button', onclick: newChat }, icon('plus', 18), 'Nova conversa')));
 }
 
 /* ---------- listas ---------- */
@@ -115,7 +116,7 @@ function paintPane() {
   if (!state.me) return;
   box = h('div.scroll');
   const t = TABS.find((x) => x[0] === state.tab)[2];
-  const acts = { chats: [iconBtn('plus', 'Nova conversa', newChat), iconBtn('ellipsis-vertical', 'Mais', (e) => menuAt(e, [['star', 'Mensagens favoritas', starred], ['archive', 'Conversas arquivadas', () => { archived = true; paintPane(); }], ['check-check', 'Marcar tudo como lido', async () => { for (const c of state.chats.values()) if (unread(c)) await attempt(() => api.post(`/chats/${c.id}/read`)); }]]))], status: [iconBtn('plus', 'Novo status', textStatus)], calls: [iconBtn('plus', 'Nova chamada', newChat)] }[state.tab];
+  const acts = { chats: [iconBtn('plus', 'Nova conversa', newChat), iconBtn('ellipsis-vertical', 'Mais', (e) => menuAt(e, [['star', 'Mensagens favoritas', starred], ['archive', 'Conversas arquivadas', () => { archived = true; paintPane(); }], ['check-check', 'Marcar tudo como lido', async () => { for (const c of state.chats.values()) if (unread(c)) await attempt(() => api.post(`/chats/${c.id}/read`)); }]]))], status: [iconBtn('plus', 'Novo status', textStatus)], calls: [] }[state.tab];
   head = h('header.pane-head', archived && state.tab === 'chats' ? [iconBtn('arrow-left', 'Voltar', () => { archived = false; paintPane(); }), h('h1', 'Arquivadas')] : [h('h1', t), acts]);
   let timer;
   const tools = state.tab === 'chats' && !archived && h('div.tools',
@@ -172,8 +173,8 @@ async function paintCalls() {
     const c = state.chats.get(m.chatId);
     if (!c) return '';
     const t = callText(m);
-    return h('div.row.static.call-row', chatAvatar(c, 46), h('button.row-main', { type: 'button', onclick: () => openById(c.id, m.id) }, h('b', { class: t.missed ? 'missed' : '' }, chatTitle(c)), h('small', icon(t.icon, 14), ` ${relTime(m.createdAt)}${m.meta.duration != null ? ' · ' + clock(m.meta.duration) : ''}`)), iconBtn(m.meta.kind === 'video' ? 'video' : 'phone', 'Ligar de volta', () => startCall(c.id, m.meta.kind)));
-  }) : [h('p.muted.pad', 'Suas chamadas de voz e vídeo aparecem aqui.')]));
+    return h('div.row.static.call-row', chatAvatar(c, 46), h('button.row-main', { type: 'button', onclick: () => openById(c.id, m.id) }, h('b', { class: t.missed ? 'missed' : '' }, chatTitle(c)), h('small', icon(t.icon, 14), ` ${relTime(m.createdAt)}${m.meta.duration != null ? ' · ' + clock(m.meta.duration) : ''}`)));
+  }) : [h('p.muted.pad', 'As ligações perdidas aparecem aqui. Para ligar ou atender, use o celular.')]));
 }
 function paintNav() {
   const n = [...state.chats.values()].filter((c) => unread(c) && !c.archived && !isMuted(c)).length;
@@ -197,29 +198,29 @@ on('message', (m) => { if (m.type === 'call' && state.tab === 'calls' && box) pa
 for (const e of ['chat', 'users', 'chats']) on(e, () => infoOpen && !document.querySelector('.info :focus-visible') && paintInfo());
 on('closed', (id) => { if (state.chatId === id) { if (history.state?.chat) history.go(infoOpen ? -2 : -1); else closeChat(); } });
 let offTimer;
-on('online', () => { clearTimeout(offTimer); if (state.connected) offline.hidden = true; else offTimer = setTimeout(() => (offline.hidden = state.connected), 2500); });
+function paintOffline() {
+  clearTimeout(offTimer);
+  const text = !state.connected ? 'O MyMSS foi fechado no computador. Abra de novo para continuar.' : state.link === 'open' ? '' : state.link === 'blocked' ? 'O WhatsApp desconectou este computador.' : 'Sem conexão com o WhatsApp. Tentando reconectar…';
+  if (!text) { offline.hidden = true; return; }
+  offTimer = setTimeout(() => { offline.hidden = false; offline.replaceChildren(text, state.connected && ['offline', 'blocked'].includes(state.link) ? h('button.link', { type: 'button', onclick: () => attempt(() => api.post('/link/retry')) }, 'Tentar agora') : ''); }, 2500);
+}
+for (const e of ['online', 'link', 'disconnected']) on(e, paintOffline);
+let syncTimer;
+on('history', ({ progress }) => {
+  clearTimeout(syncTimer);
+  syncing.hidden = progress === 100;
+  syncing.textContent = `Trazendo suas conversas do celular${progress ? ` (${progress}%)` : ''}…`;
+  syncTimer = setTimeout(() => (syncing.hidden = true), 20000);
+});
 
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !document.querySelector('dialog[open]') && state.chatId) history.back();
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.me) { e.preventDefault(); state.tab = 'chats'; archived = false; paintPane(); listPane.querySelector('.search')?.focus(); }
 });
 
-/** Links: #chat=ID (notificação), #join=CÓDIGO (grupo), #phone=+55... (conversa direta). */
-async function followHash() {
-  const p = new URLSearchParams(location.hash.slice(1));
-  if (!p.size) return;
-  history.replaceState(null, '', '/');
-  if (p.get('chat')) openById(Number(p.get('chat')));
-  if (p.get('join')) joinInvite(p.get('join'));
-  if (p.get('phone')) openPhone('+' + p.get('phone').replace(/\D/g, ''));
-}
-addEventListener('hashchange', () => state.me && followHash());
+document.addEventListener('join-group', (e) => joinInvite(e.detail));
 
 async function boot() {
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
-    navigator.serviceWorker.addEventListener('message', (e) => e.data?.open && openById(e.data.open));
-  }
   root.replaceChildren(h('div.boot', h('img', { src: '/icon.svg', alt: 'MyMSS' })));
   for (;;) {
     try { await load(); break; } catch (e) {
@@ -228,15 +229,12 @@ async function boot() {
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
-  if (!state.me.name) { const me = state.me; await setup(root, me); await load(); }
   restoreOutbox();
-  root.replaceChildren(offline, h('div.shell', nav, listPane, main, side));
+  root.replaceChildren(offline, syncing, h('div.shell', nav, listPane, main, side));
   history.replaceState(null, '');
   empty();
   apply();
   paintPane();
   connect();
-  followHash();
-  enablePush(false);
 }
 boot();

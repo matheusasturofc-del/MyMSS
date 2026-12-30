@@ -1,8 +1,9 @@
-import { attempt, dialog, fileUrl, h, icon, iconBtn, pickFiles, plural, relTime, resizeImage, toast } from './util.js';
+import { attempt, dialog, fileUrl, h, icon, iconBtn, pickFiles, plural, relTime, resizeImage, toast, uid } from './util.js';
 import { api, upload } from './api.js';
 import { nameOf, state, userAvatar } from './store.js';
 import { openDirect } from './sync.js';
 import { rich, stopAudio } from './bubble.js';
+import { mediaSize } from './composer.js';
 
 const BG = ['#1b2040', '#8a3ffc', '#b3261e', '#0f6b5c', '#a34a00', '#1d5fbf', '#9c1f63', '#3d4a2a'];
 
@@ -32,14 +33,15 @@ export function statusPane() {
       iconBtn('pencil', 'Status de texto', textStatus), iconBtn('camera', 'Foto ou vídeo', mediaStatus)),
     fresh.length > 0 && [h('h3.sec', 'Recentes'), fresh.map(row)],
     seen.length > 0 && [h('h3.sec', 'Vistos'), seen.map(row)],
-    !others.length && h('p.muted.pad', 'Os status dos seus contatos aparecem aqui por 24 horas. Para ver, os dois precisam ter o número um do outro salvo.'),
+    !others.length && h('p.muted.pad', 'Os status dos seus contatos aparecem aqui por 24 horas, a partir do momento em que você conectou.'),
   ];
 }
+const AUDIENCE = () => h('p.muted', 'Vai para todos os seus contatos salvos. Se você esconde seus status de alguém no celular, publique por lá: esta tela não conhece essa lista.');
 export function textStatus() {
   let bg = BG[0];
   const t = h('textarea', { maxLength: 700, placeholder: 'Escreva seu status', 'aria-label': 'Texto do status', rows: 5 });
   const card = h('div.status-edit', { style: `background:${bg}` }, t);
-  dialog('Novo status', [card, h('div.swatches', BG.map((c, i) => h('button', { type: 'button', 'aria-label': `Cor ${i + 1}`, style: `background:${c}`, onclick: () => { bg = c; card.style.background = c; } })))], { cls: 'small', actions: [{ label: 'Publicar', kind: 'primary', run: async () => {
+  dialog('Novo status', [card, h('div.swatches', BG.map((c, i) => h('button', { type: 'button', 'aria-label': `Cor ${i + 1}`, style: `background:${c}`, onclick: () => { bg = c; card.style.background = c; } }))), AUDIENCE()], { cls: 'small', actions: [{ label: 'Publicar', kind: 'primary', run: async () => {
     if (!t.value.trim()) return toast('Escreva alguma coisa', 'bad'), false;
     return !!(await attempt(() => api.post('/statuses', { type: 'text', text: t.value, bg }), 'Status publicado'));
   } }] });
@@ -51,10 +53,10 @@ export async function mediaStatus() {
   const type = f.type.startsWith('video/') ? 'video' : 'image';
   const url = URL.createObjectURL(f);
   const cap = h('input', { maxLength: 700, placeholder: 'Legenda (opcional)', 'aria-label': 'Legenda' });
-  dialog('Novo status', [h('div.previews.one', type === 'video' ? h('video', { src: url, controls: true }) : h('img', { src: url, alt: 'Prévia' })), h('div.field', cap)], { cls: 'small', onclose: () => URL.revokeObjectURL(url), actions: [{ label: 'Publicar', kind: 'primary', run: async () => !!(await attempt(async () => {
+  dialog('Novo status', [h('div.previews.one', type === 'video' ? h('video', { src: url, controls: true }) : h('img', { src: url, alt: 'Prévia' })), h('div.field', cap), AUDIENCE()], { cls: 'small', onclose: () => URL.revokeObjectURL(url), actions: [{ label: 'Publicar', kind: 'primary', run: async () => !!(await attempt(async () => {
     const blob = type === 'image' ? (await resizeImage(f)).blob : f;
     const up = await upload(blob, f.name);
-    await api.post('/statuses', { type, media: up.id, text: cap.value });
+    await api.post('/statuses', { type, media: up.id, text: cap.value, meta: type === 'video' ? await mediaSize(url, 'video') : {} });
   }, 'Status publicado')) }] });
 }
 
@@ -100,7 +102,7 @@ function play(userId) {
     if (mine) foot.replaceChildren(h('button.btn', { type: 'button', onclick: () => { pause(true); const cur = state.statuses.find((x) => x.id === s.id) ?? s; dialog('Visto por', cur.views.length ? cur.views.map((v) => h('div.row.static', userAvatar(v.userId, 38), h('span.row-main', h('b', nameOf(v.userId)), h('small', relTime(v.at))))) : h('p.muted', 'Ninguém viu ainda.'), { cls: 'small', onclose: () => pause(false) }); } }, icon('eye', 18), String((state.statuses.find((x) => x.id === s.id) ?? s).views.length)));
     else {
       const reply = h('input', { placeholder: 'Responder…', 'aria-label': 'Responder ao status', onfocus: () => pause(true), onblur: () => pause(false) });
-      const sendIt = (text) => attempt(async () => { const c = await openDirect({ userId }); await api.post(`/chats/${c.id}/messages`, { text, statusId: s.id }); reply.value = ''; reply.blur(); }, 'Resposta enviada');
+      const sendIt = (text) => attempt(async () => { const c = await openDirect({ userId }); await api.post(`/chats/${c.id}/messages`, { text, statusId: s.id, clientId: uid() }); reply.value = ''; reply.blur(); }, 'Resposta enviada');
       foot.replaceChildren(h('form', { onsubmit: (e) => { e.preventDefault(); if (reply.value.trim()) sendIt(reply.value); } }, reply, iconBtn('send', 'Enviar', null, { type: 'submit' })), h('div.quick', ['❤️', '😂', '😮', '👏', '🔥'].map((e) => h('button', { type: 'button', onclick: () => sendIt(e) }, e))));
     }
     const loop = () => {

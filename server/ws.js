@@ -1,87 +1,40 @@
 import { WebSocketServer } from 'ws';
-import { sessionFrom } from './auth.js';
-import { config } from './config.js';
-import { get, run } from './db.js';
-import { hub } from './hub.js';
-import { ApiError } from './util.js';
-import { activeMembers, announceUser, access, hasBlocked, markDelivered } from './core.js';
-import { callDisconnected, callHandlers, ringPending } from './calls.js';
+import { conns } from './hub.js';
+import * as st from './store.js';
+import * as W from './wa.js';
 
-function originOk(req) {
-  const o = req.headers.origin;
-  if (!o || !URL.canParse(o)) return false;
-  return new URL(o).host === req.headers.host || (config.publicUrl && new URL(config.publicUrl).origin === o);
-}
-
+const PRESENCE = { text: 'composing', voice: 'recording' };
 const handlers = {
-  ...callHandlers,
   active(conn, { on }) {
-    const before = hub.online(conn.userId);
     conn.active = !!on;
-    const after = hub.online(conn.userId);
-    if (before !== after) {
-      if (!after) run('UPDATE users SET last_seen=? WHERE id=?', Date.now(), conn.userId);
-      announceUser(conn.userId);
-    }
+    W.updatePresence();
   },
-  delivered: (conn) => markDelivered(conn.userId),
   typing(conn, { chatId, kind }) {
-    const { chat } = access(chatId, conn.userId, { active: true });
-    for (const u of activeMembers(chat.id)) {
-      if (u !== conn.userId && !(chat.type === 'direct' && hasBlocked(u, conn.userId))) {
-        hub.send(u, 'typing', { chatId: chat.id, userId: conn.userId, kind: ['text', 'voice'].includes(kind) ? kind : null });
-      }
-    }
+    const c = st.getChat(Number(chatId) || 0);
+    if (c && W.online()) W.wa().sendPresenceUpdate(PRESENCE[kind] ?? 'paused', st.sendJid(c)).catch(() => {});
   },
 };
 
-export function attachWs(server) {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+export function attachWs(server, allowed) {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
-    const session = req.url === '/ws' && originOk(req) ? sessionFrom(req.headers.cookie) : null;
-    if (!session) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    // Só a própria tela do MyMSS pode abrir esta conexão.
+    if (req.url !== '/ws' || !allowed(req.headers.host) || req.headers.origin !== `http://${req.headers.host}`) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn = { ws, userId: session.user_id, sessionId: session.id, active: false, alive: true, budget: 200 };
-      hub.add(conn);
-      markDelivered(conn.userId);
-      ringPending(conn);
-      ws.on('pong', () => (conn.alive = true));
+      const conn = { ws, active: false };
+      conns.add(conn);
       ws.on('error', () => {});
       ws.on('message', (raw) => {
-        if (--conn.budget < 0) return ws.close(1008, 'mensagens demais');
-        let m;
         try {
-          m = JSON.parse(raw);
-          if (!m || !Object.hasOwn(handlers, m.t)) return;
-          const data = handlers[m.t](conn, m) ?? {};
-          if (m.rid) ws.send(JSON.stringify({ t: 'reply', rid: m.rid, data }));
-        } catch (e) {
-          if (!(e instanceof ApiError)) console.error('[ws]', e);
-          if (m?.rid) ws.send(JSON.stringify({ t: 'reply', rid: m.rid, error: e instanceof ApiError ? e.message : 'Erro interno' }));
-        }
+          const m = JSON.parse(raw);
+          if (m && Object.hasOwn(handlers, m.t)) handlers[m.t](conn, m);
+        } catch (e) { console.error('[ws]', e.message); }
       });
-      ws.on('close', () => {
-        const before = hub.online(conn.userId);
-        hub.remove(conn);
-        callDisconnected(conn);
-        if (before && !hub.online(conn.userId) && get('SELECT 1 FROM users WHERE id=? AND deleted=0', conn.userId)) {
-          run('UPDATE users SET last_seen=? WHERE id=?', Date.now(), conn.userId);
-          announceUser(conn.userId);
-        }
-      });
+      ws.on('close', () => { conns.delete(conn); W.updatePresence(); });
     });
   });
-  const beat = setInterval(() => {
-    for (const ws of wss.clients) if (ws.readyState === 1) ws.ping();
-  }, 25_000);
-  const refill = setInterval(() => hub.each((c) => {
-    c.budget = Math.min(c.budget + 200, 600);
-  }), 5_000);
-  const dead = setInterval(() => hub.each((c) => {
-    if (!c.alive) c.ws.terminate();
-    c.alive = false;
-  }), 60_000);
-  server.on('close', () => [beat, refill, dead].forEach(clearInterval));
+  const beat = setInterval(() => { for (const ws of wss.clients) ws.ping(); }, 25_000);
+  server.on('close', () => clearInterval(beat));
   return wss;
 }

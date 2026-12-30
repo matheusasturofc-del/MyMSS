@@ -1,11 +1,11 @@
 // Mantém o estado local igual ao servidor e cuida da fila de envio.
-import { api, send, upload } from './api.js';
+import { api, upload } from './api.js';
 import { chatTitle, emit, isMuted, nameOf, on, putUsers, snippet, state, user } from './store.js';
 import { sounds, toast, uid } from './util.js';
 
 export async function load() {
   const b = await api.get('/bootstrap');
-  Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, iceServers: b.iceServers, vapidKey: b.vapidKey, maxUpload: b.maxUpload });
+  Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, maxUpload: b.maxUpload, link: b.link });
   putUsers(b.users);
   const open = state.chats.get(state.chatId);
   state.chats = new Map(b.chats.map((c) => [c.id, c]));
@@ -39,24 +39,23 @@ export function markRead(chat) {
 }
 document.addEventListener('visibilitychange', () => markRead(state.chats.get(state.chatId)));
 
-async function incoming(m, notify) {
+async function incoming(m, notify, unread) {
   dropPending(m.clientId);
   let chat = state.chats.get(m.chatId);
   if (!chat) chat = await fetchChat(m.chatId).catch(() => null);
   else {
     const isNew = !chat.last || m.id > chat.last.id;
     if (isNew) chat.last = m;
-    if (isNew && notify && m.senderId !== state.me.id && !['system', 'call'].includes(m.type)) chat.unread++;
+    if (unread != null) chat.unread = unread;
   }
   if (!chat) return;
   emit('message', m);
   if (notify && m.senderId !== state.me.id && !['system', 'call'].includes(m.type)) {
-    send('delivered');
     const t = state.typing.get(m.chatId);
     if (t?.has(m.senderId)) { clearTimeout(t.get(m.senderId).timer); t.delete(m.senderId); emit('typing', m.chatId); }
     if (!isMuted(chat) || m.meta.mentions?.includes(state.me.id)) {
       if (!viewing(m.chatId)) sounds.message();
-      if (document.visibilityState === 'hidden' && !state.push && window.Notification?.permission === 'granted') {
+      if (document.visibilityState === 'hidden' && window.Notification?.permission === 'granted') {
         const n = new Notification(chatTitle(chat), { body: (chat.type === 'group' ? nameOf(m.senderId) + ': ' : '') + snippet(m).filter((x) => typeof x === 'string').join(' '), icon: '/icon-192.png', tag: `chat-${chat.id}` });
         n.onclick = () => { window.focus(); document.dispatchEvent(new CustomEvent('open-chat', { detail: chat.id })); n.close(); };
       }
@@ -65,7 +64,7 @@ async function incoming(m, notify) {
   markRead(chat);
   emit('chats');
 }
-on('ws:message', ({ message, users }) => { putUsers(users); incoming(message, true); });
+on('ws:message', ({ message, users, unread, notify }) => { putUsers(users); incoming(message, notify, unread); });
 on('ws:message:update', ({ message: m }) => {
   const c = state.chats.get(m.chatId);
   if (c?.last?.id === m.id) { c.last = m; emit('chats'); }
@@ -93,16 +92,11 @@ on('ws:chat:cleared', ({ chatId, removed }) => {
 });
 on('ws:users', ({ users }) => { putUsers(users); emit('users', users); emit('chats'); });
 on('ws:me', ({ me }) => { state.me = me; emit('me'); });
-on('ws:contacts', ({ contacts, removed, users, statuses }) => {
+on('ws:contacts', ({ contacts, users }) => {
   putUsers(users);
-  const map = new Map(state.contacts.map((c) => [c.phone, c]));
-  if (removed) map.delete(removed);
-  for (const c of contacts) map.set(c.phone, c);
-  state.contacts = [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
-  state.statuses = statuses;
+  state.contacts = contacts;
   emit('users', users);
   emit('contacts');
-  emit('statuses');
   emit('chats');
 });
 on('ws:status', ({ status, users }) => {
@@ -129,12 +123,23 @@ export function typingText(chat) {
   return m.size > 1 ? `${m.size} pessoas digitando…` : `${user(id).contactName || user(id).name || nameOf(id)} está ${verb}`;
 }
 
+// Muita coisa chegou de uma vez (histórico, por exemplo): recarrega tudo.
+on('ws:sync', async () => { await load().catch(() => {}); emit('online'); });
+on('ws:history', (d) => emit('history', d));
+on('ws:link', ({ status, paired }) => {
+  if (!paired) return location.reload();
+  state.link = status;
+  emit('link');
+  if (status === 'open') flush();
+});
+
 let first = true;
 on('connected', async () => {
   state.connected = true;
   if (!first) await load().catch(() => {});
   first = false;
   emit('online');
+  emit('link');
   flush();
 });
 on('disconnected', () => { state.connected = false; emit('online'); });
