@@ -51,11 +51,8 @@ export async function login(root) {
     const C = 'https://console.cloud.google.com/';
     return [h('p', 'As conversas ficam só no seu Drive, numa pasta chamada MyMSS. O Google pede este cadastro grátis uma única vez:'),
       h('ol.steps',
-        step(1, link(C + 'projectcreate', 'Crie um projeto'), ' com o nome MyMSS'),
-        step(2, link(C + 'apis/library/drive.googleapis.com', 'Ative o Google Drive API')),
-        step(3, link(C + 'auth/overview', 'Configure a tela de acesso'), ': nome MyMSS, seu e-mail, público ', b('Externo')),
-        step(4, link(C + 'auth/audience', 'Publique o app'), ', senão o Google desconecta a cada 7 dias'),
-        step(5, link(C + 'auth/clients/create', 'Crie o cliente'), ' do tipo ', b('App para computador'), ' e copie os dois códigos para cá')),
+        step(1, link(C + 'auth/overview/personal', 'Crie o acesso pessoal'), ': tipo ', b('App para computador'), '. Copie o ID e a chave secreta e cole aqui embaixo'),
+        step(2, link(C + 'apis/library/drive.googleapis.com', 'Ative o Google Drive API'), ' no mesmo projeto')),
       h('form', { onsubmit: async (e) => {
         e.preventDefault();
         const r = await attempt(() => api.post('/drive', { clientId: id.input.value, secret: secret.input.value }));
