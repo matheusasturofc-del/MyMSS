@@ -190,6 +190,7 @@ export function pickFiles({ accept = '', multiple = false, capture } = {}) {
 }
 export const copy = (text) => attempt(() => navigator.clipboard.writeText(text), 'Copiado');
 export function save(name, content, type = 'text/plain') {
+  if (window.MyMSSApp) return window.MyMSSApp.save(name, type, content);
   const a = h('a', { href: URL.createObjectURL(new Blob([content], { type })), download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);

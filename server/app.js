@@ -12,6 +12,8 @@ import * as W from './wa.js';
 
 const hasKey = (req) => (req.headers.cookie ?? '').split('; ').includes('mss=' + config.key);
 
+const page = (title, text) => `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MyMSS</title><h1>${title}</h1><p>${text}</p></html>`;
+
 /** Liga o servidor. `makeSocket` só é trocado nos testes, para simular o WhatsApp. */
 export async function startApp({ port = config.port, makeSocket } = {}) {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,13 +35,16 @@ export async function startApp({ port = config.port, makeSocket } = {}) {
   app.get('/', (req, res, next) => {
     if (req.query.k === config.key) return res.cookie('mss', config.key, { httpOnly: true, sameSite: 'lax', maxAge: 400 * 864e5 }).redirect('/');
     if (hasKey(req)) return next();
-    res.status(403).type('html').send('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MyMSS</title><h1>Abra o MyMSS pelo atalho</h1><p>No Android, abra o Termux e digite <b>mymss</b>. No computador, dê dois cliques no arquivo de iniciar.</p></html>');
+    res.status(403).type('html').send(page('Abra o MyMSS pelo atalho', 'No Android, abra pelo aplicativo ou digite mymss no Termux. No computador, dê dois cliques no arquivo de iniciar.'));
   });
   // O Google devolve a pessoa para cá depois de ela autorizar o Drive.
   app.get('/drive', async (req, res) => {
-    if (!hasKey(req) || !config.cloud) return res.redirect('/');
-    try { await cloud.finishAuth(req.query, real); boot(); } catch (e) { W.link.notice = req.query.error ? 'Você não autorizou o Google Drive.' : e.message; }
-    res.redirect('/');
+    // No aplicativo, o Google abre no navegador, que não tem a chave: quem protege aqui é o `state` secreto do pedido.
+    if (!config.cloud) return res.redirect('/');
+    let done = true;
+    try { await cloud.finishAuth(req.query, real); boot(); } catch (e) { done = false; if (hasKey(req) || req.query.error) W.link.notice = req.query.error ? 'Você não autorizou o Google Drive.' : e.message; }
+    if (hasKey(req)) return res.redirect('/');
+    res.type('html').send(page(done ? 'Drive vinculado!' : 'Não deu certo', done ? 'Pode voltar para o aplicativo MyMSS.' : 'Volte para o aplicativo MyMSS e tente de novo.'));
   });
   app.use('/api', (req, res, next) => (hasKey(req) ? next() : res.status(403).json({ error: 'Abra o MyMSS pelo Termux (digite mymss) ou pelo arquivo de iniciar.' })), api);
   app.get('/vendor/phone.js', (req, res) => res.sendFile('node_modules/libphonenumber-js/bundle/libphonenumber-max.js', { root }));

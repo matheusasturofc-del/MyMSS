@@ -129,7 +129,7 @@ async function onConnection(u) {
   }
   if (code === 403) return setLink({ status: 'blocked', qr: null, notice: 'O WhatsApp recusou a conexão desta conta. Abra o WhatsApp no celular para ver se há algum aviso.' });
   if (code === 440) return setLink({ status: 'blocked', qr: null, notice: 'Esta conexão foi aberta em outro lugar. Feche a outra cópia do MyMSS e tente de novo.' });
-  if (code === 405 || code === 411) return setLink({ status: 'blocked', qr: null, notice: 'O WhatsApp não aceitou esta versão do MyMSS. Atualize: no Android, digite "mymss atualizar" no Termux; no computador, "npm install baileys@latest".' });
+  if (code === 405 || code === 411) return setLink({ status: 'blocked', qr: null, notice: 'O WhatsApp não aceitou esta versão do MyMSS. Atualize: no Android, instale a versão nova; no computador, "npm install baileys@latest".' });
   setLink({ status: paired() ? 'offline' : 'expired', qr: null });
 }
 /** Garante que os dados locais são da conta conectada agora. */

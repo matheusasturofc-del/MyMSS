@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { startApp } from './app.js';
 import { config } from './config.js';
+import { toApp } from './hub.js';
 
 const url = `http://localhost:${config.port}/?k=${config.key}`;
 const openBrowser = () => {
@@ -21,6 +22,7 @@ try {
 if (app) {
   console.log(`\n  MyMSS aberto em ${app.url}\n  Deixe esta janela aberta (pode ir para outro aplicativo). Para fechar: Ctrl+C\n`);
   openBrowser();
+  toApp({ t: 'ready' });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, async () => {
     if (config.cloud) console.log('Guardando no Google Drive…');
     await Promise.race([app.stop(), new Promise((r) => setTimeout(r, config.cloud ? 30_000 : 3000))]);

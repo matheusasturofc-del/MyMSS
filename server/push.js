@@ -4,7 +4,7 @@ import path from 'node:path';
 import * as webpush from 'web-push';
 import { config } from './config.js';
 import { all, get, run } from './db.js';
-import { hub } from './hub.js';
+import { hub, toApp } from './hub.js';
 import * as st from './store.js';
 import { need } from './util.js';
 
@@ -25,6 +25,7 @@ export function subscribe(sub) {
 
 function push(payload, ttl) {
   if (hub.active()) return; // você já está olhando
+  toApp({ t: 'notify', ...payload });
   for (const s of all('SELECT * FROM push_subs')) {
     sender.send({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, JSON.stringify(payload), { TTL: ttl, urgency: 'high', timeout: 15_000 }).catch((e) => {
       if (e.statusCode === 404 || e.statusCode === 410) run('DELETE FROM push_subs WHERE endpoint=?', s.endpoint);

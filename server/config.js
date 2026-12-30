@@ -18,6 +18,8 @@ const keyFile = path.join(config.dataDir, 'chave');
 if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
 config.key = fs.readFileSync(keyFile, 'utf8').trim();
 // Com o Drive, os arquivos passam só por uma pasta temporária.
+// Dentro do aplicativo Android, os avisos saem pela saída padrão e quem mostra é o próprio Android.
+config.app = env.MYMSS_APP === '1';
 config.cloud = env.MYMSS_DRIVE === '1';
 config.filesRoot = config.cloud ? path.join(config.dataDir, 'tmp') : config.dataDir;
 for (const d of ['files', 'media']) fs.mkdirSync(path.join(config.filesRoot, d), { recursive: true });

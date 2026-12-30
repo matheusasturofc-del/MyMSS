@@ -6,19 +6,15 @@ Seu WhatsApp com outra cara, no Android ou no computador. Só você instala: par
 
 ## No Android
 
-1. Instale o [Termux pelo F-Droid](https://f-droid.org/packages/com.termux/).
-2. Abra o Termux, cole e dê Enter:
+É um aplicativo comum: instale o `MyMSS.apk` (Android 8 ou mais novo, 64 bits), abra pelo ícone e siga a tela para vincular o Google Drive (uma vez só) e conectar o WhatsApp por código. Aceite as notificações e o uso de bateria sem restrição, senão o Android para de receber suas mensagens com a tela apagada.
 
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/matheusasturofc-del/MyMSS/HEAD/android.sh | bash
-   ```
-3. Digite `mymss`. O navegador abre sozinho.
-4. Siga a tela para vincular o Google Drive (uma vez só) e depois para conectar o WhatsApp por código.
-5. Em **Ajustes → Avisos de mensagem**, ligue os avisos.
-
-Deixe o Termux aberto em segundo plano e, nas configurações do Android, libere a bateria dele ("sem restrições"). Para fechar, use Ctrl+C no Termux e espere guardar. Para atualizar: `mymss atualizar`.
+Uma notificação fixa mostra que o MyMSS está ligado. **Desligar**, nela, guarda tudo no Drive e fecha.
 
 O WhatsApp precisa continuar instalado, mas pode ficar silenciado e fora da tela inicial. Deixe ligadas só as notificações de chamadas.
+
+Para montar o aplicativo: `KEYSTORE=chave.jks KEYPASS=senha android/build.sh` (o topo do script diz o que precisa). O Android só aceita atualizar por cima se a chave de assinatura for a mesma; ela não fica neste repositório.
+
+Alternativa sem o aplicativo, pelo [Termux](https://f-droid.org/packages/com.termux/): `curl -fsSL https://raw.githubusercontent.com/matheusasturofc-del/MyMSS/HEAD/android.sh | bash` e depois `mymss`.
 
 ## No computador
 
@@ -61,7 +57,7 @@ Para sair: Ajustes → **Desconectar o MyMSS**, ou, no WhatsApp, em Aparelhos co
 
 ## Se parar de conectar
 
-O WhatsApp muda de tempos em tempos. No Android: `mymss atualizar`. No computador: `npm install baileys@latest`. Para ver detalhes do erro, rode com `DEBUG_WA=1` (a saída pode conter dados das suas conversas).
+O WhatsApp muda de tempos em tempos. No Android: instale a versão nova (ou, no Termux, `mymss atualizar`). No computador: `npm install baileys@latest`. Para ver detalhes do erro, rode com `DEBUG_WA=1` (a saída pode conter dados das suas conversas).
 
 ## Testes
 
@@ -70,4 +66,4 @@ npm test            # servidor, com um WhatsApp de mentira
 npm run test:e2e    # tela no navegador (precisa do Playwright)
 ```
 
-Código: `server/wa.js` (ligação com o WhatsApp), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build).
+Código: `server/wa.js` (ligação com o WhatsApp), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build) e `android/` (aplicativo).

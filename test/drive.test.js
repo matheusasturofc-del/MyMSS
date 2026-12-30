@@ -53,11 +53,13 @@ test('só conecta ao WhatsApp depois de vincular o Drive', async () => {
   const q = new URL(url).searchParams;
   assert.equal(q.get('scope'), 'https://www.googleapis.com/auth/drive.file');
   const back = (state) => next(`${app.url}/drive?code=C&state=${state}`, { headers: { cookie: headers.cookie }, redirect: 'manual' });
+  // No aplicativo, a volta do Google chega por um navegador sem a chave: só o pedido certo vale.
+  assert.match(await (await next(`${app.url}/drive?code=C&state=errado`)).text(), /Não deu certo/);
   await back('errado');
   assert.equal(await status(), 'drive');
   await api('/drive', 'POST', { clientId: '1-a.apps.googleusercontent.com', secret: 'GOCSPX-abcdefgh' });
   const again = new URL((await api('/drive', 'POST', { clientId: '1-a.apps.googleusercontent.com', secret: 'GOCSPX-abcdefgh' })).body.url).searchParams.get('state');
-  await back(again);
+  assert.match(await (await next(`${app.url}/drive?code=C&state=${again}`)).text(), /Drive vinculado/);
   await until(async () => (await status()) === 'qr');
   fake.sock.pair();
   await until(async () => (await status()) === 'open');
