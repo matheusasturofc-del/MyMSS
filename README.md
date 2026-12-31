@@ -24,7 +24,8 @@ Alternativa sem o aplicativo, pelo [Termux](https://f-droid.org/packages/com.ter
 
 ## O que funciona
 
-- Texto, fotos, vídeos, áudio de voz, documentos, figurinhas, localização, contatos e enquetes
+- Figurinhas salvas no seu WhatsApp e as usadas há pouco, paradas, animadas e com som
+- Texto, fotos, vídeos, áudio de voz, documentos, localização, contatos e enquetes
 - ✓✓, digitando, online, responder, reagir, encaminhar, editar, apagar para todos, favoritar, fixar, temporárias
 - Grupos: criar, membros, admins, permissões, link de convite, menções
 - Status: ver, responder e publicar
@@ -43,7 +44,7 @@ Alternativa sem o aplicativo, pelo [Termux](https://f-droid.org/packages/com.ter
 
 ## Seus dados
 
-**No Android (modo Google Drive):** conversas, fotos e áudios ficam na pasta MyMSS do seu Drive e, com o MyMSS aberto, na memória. No aparelho ficam só o programa e as chaves de acesso (WhatsApp, Drive e avisos). Os arquivos que você abre ou envia passam por uma pasta temporária, que se esvazia sozinha. O MyMSS só enxerga no Drive os arquivos que ele mesmo criou. A cópia não é cifrada: quem entra na sua conta Google consegue ler.
+**No Android (modo Google Drive):** conversas, fotos e áudios ficam na pasta MyMSS do seu Drive e, com o MyMSS aberto, na memória. No aparelho ficam só o programa e as chaves de acesso (WhatsApp, Drive e avisos). Os arquivos que você abre ou envia passam por uma pasta temporária, que se esvazia sozinha. Fotos, vídeos e arquivos novos vão para o Drive assim que chegam; em Ajustes dá para incluir os antigos ou guardar só os que você abrir. O MyMSS só enxerga no Drive os arquivos que ele mesmo criou. A cópia não é cifrada: quem entra na sua conta Google consegue ler.
 
 - As conversas são guardadas a cada minuto. Se o Android fechar o Termux à força, esse último minuto pode faltar no MyMSS, mas continua no WhatsApp.
 - O próprio WhatsApp guarda as conversas dele no celular. O MyMSS não muda isso.
@@ -66,6 +67,6 @@ npm test            # servidor, com um WhatsApp de mentira
 npm run test:e2e    # tela no navegador (precisa do Playwright)
 ```
 
-Código: `server/wa.js` (ligação com o WhatsApp), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build) e `android/` (aplicativo).
+Código: `server/wa.js` (ligação com o WhatsApp), `server/stickers.js` (figurinhas), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build) e `android/` (aplicativo).
 
 [Política de privacidade](https://github.com/matheusasturofc-del/MyMSS/blob/HEAD/PRIVACIDADE.md)
