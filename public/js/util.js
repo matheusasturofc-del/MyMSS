@@ -231,8 +231,8 @@ function beep(freqs, dur = 0.12, vol = 0.08) {
   } catch { /* sem áudio disponível */ }
 }
 export const sounds = {
-  message: () => localStorage.sounds !== 'off' && beep([660, 880]),
-  sent: () => localStorage.sounds !== 'off' && beep([520], 0.06, 0.04),
+  message: () => window.mssSounds !== false && beep([660, 880]),
+  sent: () => window.mssSounds !== false && beep([520], 0.06, 0.04),
   end: () => beep([480, 360], 0.18),
   ring(outgoing) {
     const play = () => (outgoing ? beep([425], 0.9, 0.05) : beep([784, 988, 784, 988, 1175], 0.16, 0.12));

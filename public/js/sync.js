@@ -1,11 +1,13 @@
 // Mantém o estado local igual ao servidor e cuida da fila de envio.
 import { api, upload } from './api.js';
 import { chatTitle, emit, isMuted, nameOf, on, putUsers, snippet, state, user } from './store.js';
+import { receiveLook } from './look.js';
 import { sounds, toast, uid } from './util.js';
 
 export async function load() {
   const b = await api.get('/bootstrap');
   Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, maxUpload: b.maxUpload, link: b.link, cloud: b.cloud, drive: b.drive, archive: b.archive });
+  receiveLook(b.look);
   putUsers(b.users);
   const open = state.chats.get(state.chatId);
   state.chats = new Map(b.chats.map((c) => [c.id, c]));

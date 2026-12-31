@@ -1,5 +1,7 @@
 import { attempt, chooseBox, confirmBox, copy, dialog, fmtPhone, h, icon, promptBox, toast } from './util.js';
 import { api } from './api.js';
+import { customize, quickDialog } from './customize.js';
+import { look, setLook } from './look.js';
 import { nameOf, state, userAvatar } from './store.js';
 import { uploadAvatar } from './dialogs.js';
 
@@ -7,6 +9,7 @@ const WHO = [['all', 'Todos'], ['contacts', 'Meus contatos'], ['none', 'Ninguém
 const KEEP = { novas: 'As novas, assim que chegam', todas: 'Todas, também as antigas', nao: 'Só as que eu abrir' };
 const who = Object.fromEntries(WHO);
 const item = (ic, label, sub, fn, kind) => h('button.row.item', { type: 'button', class: kind, onclick: fn }, icon(ic, 20), h('span.row-main', h('b', label), sub && h('small', sub)));
+const change = (x) => { setLook(x); document.dispatchEvent(new Event('repaint')); };
 const patch = (b, ok) => attempt(() => api.patch('/me', b), ok);
 
 /** Avisos de mensagem mesmo com o navegador fechado. `ask`: a pessoa tocou no botão. */
@@ -38,15 +41,18 @@ export function settingsPane() {
       item('user', 'Nome', me.name, async () => { const v = await promptBox('Seu nome', { value: me.name, max: 25 }); if (v?.trim()) patch({ name: v }); }),
       item('info', 'Recado', me.about, async () => { const v = await promptBox('Seu recado', { value: me.about, max: 139 }); if (v != null) patch({ about: v }); }),
       item('link', 'Meu link de conversa', 'Quem abrir já cai na conversa com você', () => copy(`https://wa.me/${me.phone.slice(1)}`))),
+    h('section.card', h('h3', 'Do seu jeito'),
+      item('palette', 'Personalizar', 'Tema, cores, fundo, letra e balões', () => customize()),
+      item('smile', 'Reações rápidas', look.quick.join(' '), quickDialog),
+      item('send', 'Tecla Enter envia', look.enter ? 'Ligado' : 'Desligado: Enter pula linha no celular', () => change({ enter: !look.enter })),
+      h('p.muted', 'Para mudar só uma conversa, abra a conversa, toque nos três pontos e em Aparência.')),
     h('section.card', h('h3', 'Privacidade'),
       rule('lastSeen', 'clock', 'Visto por último e online'), rule('photo', 'image', 'Foto do perfil'), rule('about', 'info', 'Recado'), rule('groups', 'users', 'Quem me adiciona a grupos'),
       item('check-check', 'Confirmação de leitura', p.readReceipts ? 'Ligada' : 'Desligada', () => patch({ privacy: { readReceipts: !p.readReceipts } })),
       item('ban', 'Bloqueados', null, blockedList)),
     h('section.card', h('h3', 'Aplicativo'),
       window.MyMSSApp ? item('bell', 'Avisos de mensagem', 'Som, vibração e tela bloqueada', () => window.MyMSSApp.notices()) : item('bell', 'Avisos de mensagem', state.push ? 'Ligados, mesmo com o navegador fechado' : 'Tocar para ligar', () => enablePush(true).then(() => document.dispatchEvent(new Event('repaint')))),
-      item('message-circle', 'Sons', localStorage.sounds === 'off' ? 'Desligados' : 'Ligados', () => { localStorage.sounds = localStorage.sounds === 'off' ? 'on' : 'off'; document.dispatchEvent(new Event('repaint')); }),
-      item('palette', 'Tema', { light: 'Claro', dark: 'Escuro' }[localStorage.theme] ?? 'Automático', async () => { const v = await chooseBox('Tema', [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro']], localStorage.theme || 'auto'); if (v) { localStorage.theme = v; window.applyTheme(); document.dispatchEvent(new Event('repaint')); } }),
-      item('image', 'Fundo da conversa', { azul: 'Azul', verde: 'Verde', rosa: 'Rosa', liso: 'Liso' }[localStorage.wall] ?? 'Padrão', async () => { const v = await chooseBox('Fundo da conversa', [['padrao', 'Padrão'], ['azul', 'Azul'], ['verde', 'Verde'], ['rosa', 'Rosa'], ['liso', 'Liso']], localStorage.wall || 'padrao'); if (v) { localStorage.wall = v; window.applyTheme(); document.dispatchEvent(new Event('repaint')); } })),
+      item('message-circle', 'Sons', look.sounds ? 'Ligados' : 'Desligados', () => change({ sounds: !look.sounds }))),
     state.cloud && h('section.card', h('h3', 'Google Drive'),
       item('download', 'Guardar fotos, vídeos e arquivos', KEEP[state.archive], async () => { const v = await chooseBox('Guardar no Drive', Object.entries(KEEP), state.archive); if (v && await attempt(() => api.put('/archive', { mode: v }))) { state.archive = v; document.dispatchEvent(new Event('repaint')); } }),
       h('p.muted', 'O arquivo passa pela sua internet antes de ir para o Drive. "Todas" pode gastar muitos dados: prefira o Wi-Fi.')),

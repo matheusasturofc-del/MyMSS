@@ -1,3 +1,4 @@
+import { look } from './look.js';
 import { attempt, clock, dialog, fmtPhone, h, icon, iconBtn, listTime, menu, menuAt, norm, relTime, toast } from './util.js';
 import { api, connect } from './api.js';
 import { avatar, callText, chatAvatar, chatTitle, isMuted, nameOf, on, putUsers, snippet, state, tickIcon, user } from './store.js';
@@ -5,7 +6,7 @@ import { fetchChat, load, openDirect, restoreOutbox, typingText } from './sync.j
 import { login } from './login.js';
 import { clearChat, currentChat, openChat } from './chat.js';
 import { infoPane } from './info.js';
-import { joinInvite, muteMenu, newChat, openPhone, contactDialog } from './dialogs.js';
+import { joinInvite, muteMenu, newChat, openPhone, contactDialog, listDialog } from './dialogs.js';
 import { statusGroups, statusPane, textStatus } from './status.js';
 import { enablePush, settingsPane } from './settings.js';
 import './calls.js';
@@ -116,6 +117,8 @@ const chatMenu = (c) => [
   (c.type === 'direct' || c.left) && ['trash-2', 'Apagar conversa', () => clearChat(c, true), 'danger'],
 ];
 
+const showList = (id) => { filter = id ?? 'all'; paintPane(); };
+const myList = () => look.lists.find((l) => l.id === filter);
 let box, head;
 function paintPane() {
   if (!state.me) return;
@@ -126,7 +129,8 @@ function paintPane() {
   let timer;
   const tools = state.tab === 'chats' && !archived && h('div.tools',
     h('input.search', { type: 'search', value: query, placeholder: 'Buscar conversas, números e mensagens', 'aria-label': 'Buscar', oninput: (e) => { query = e.target.value; results = null; paintList(); clearTimeout(timer); if (query.trim().length > 1) timer = setTimeout(async () => { const q = query; const r = await api.get('/search?q=' + encodeURIComponent(q.trim())).catch(() => null); if (r && q === query) { putUsers(r.users); results = r.messages; paintList(); } }, 250); } }),
-    h('div.chips.tabs', [['all', 'Todas'], ['unread', 'Não lidas'], ['groups', 'Grupos']].map(([k, l]) => h('button', { type: 'button', class: filter === k ? 'on' : '', onclick: () => { filter = k; paintPane(); } }, l))));
+    h('div.chips.tabs', [['all', 'Todas'], ['unread', 'Não lidas'], ['groups', 'Grupos'], ...look.lists.map((l) => [l.id, l.name])].map(([k, l]) => h('button', { type: 'button', class: filter === k ? 'on' : '', onclick: () => { filter = k; paintPane(); } }, l)),
+      h('button', { type: 'button', 'aria-label': 'Nova lista', onclick: () => listDialog(null, showList) }, '+')));
   listPane.replaceChildren(...[head, tools, box].filter(Boolean));
   paintList();
   paintNav();
@@ -152,11 +156,12 @@ function paintList() {
       ].flat(3).filter(Boolean));
     } else {
       const arch = all.filter((c) => c.archived);
-      const list = archived ? arch : all.filter((c) => !c.archived && (filter === 'all' || (filter === 'unread' ? unread(c) || c.id === state.chatId : c.type === 'group')));
+      const list = archived ? arch : all.filter((c) => !c.archived && (filter === 'all' || (filter === 'unread' ? unread(c) || c.id === state.chatId : filter === 'groups' ? c.type === 'group' : myList()?.chats.includes(c.id))));
       box.replaceChildren(...[
         !archived && filter === 'all' && arch.length > 0 && h('button.row.arch', { type: 'button', onclick: () => { archived = true; paintPane(); } }, icon('archive', 20), h('b', 'Arquivadas'), h('small', arch.filter(unread).length || arch.length)),
+        !archived && myList() && h('button.link.pad', { type: 'button', onclick: () => listDialog(myList(), showList) }, 'Editar esta lista'),
         ...list.map(chatRow),
-        !list.length && h('div.none', h('p', archived ? 'Nenhuma conversa arquivada.' : filter === 'unread' ? 'Tudo lido.' : filter === 'groups' ? 'Você ainda não está em nenhum grupo.' : 'Nenhuma conversa ainda.'), !archived && filter === 'all' && h('button.btn.primary', { type: 'button', onclick: newChat }, 'Começar uma conversa')),
+        !list.length && h('div.none', h('p', archived ? 'Nenhuma conversa arquivada.' : filter === 'unread' ? 'Tudo lido.' : filter === 'groups' ? 'Você ainda não está em nenhum grupo.' : myList() ? 'Esta lista está vazia.' : 'Nenhuma conversa ainda.'), !archived && filter === 'all' && h('button.btn.primary', { type: 'button', onclick: newChat }, 'Começar uma conversa')),
       ].filter(Boolean));
     }
   }
@@ -198,6 +203,7 @@ function refresh() {
 }
 for (const e of ['chats', 'typing']) on(e, refresh);
 on('statuses', () => { if (state.tab === 'status') paintList(); refresh(); });
+on('look', () => { if (!state.me || document.querySelector('dialog[open]')) return; if (!['all', 'unread', 'groups'].includes(filter) && !myList()) filter = 'all'; if (['chats', 'settings'].includes(state.tab) && !query) paintPane(); });
 on('me', () => { if (state.tab === 'settings') paintList(); });
 on('message', (m) => { if (m.type === 'call' && state.tab === 'calls' && box) paintCalls(); });
 for (const e of ['chat', 'users', 'chats']) on(e, () => infoOpen && !document.querySelector('.info :focus-visible') && paintInfo());

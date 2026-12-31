@@ -191,6 +191,13 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void notices() {
       outside(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
     }
+    /** Cria um canal de avisos só desta conversa; o som se escolhe na tela do próprio Android. */
+    @JavascriptInterface public void chatNotices(String id, String title) {
+      if (!id.matches("\\d{1,15}")) return;
+      NotificationChannel c = new NotificationChannel("chat-" + id, title, NotificationManager.IMPORTANCE_HIGH);
+      ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(c);
+      outside(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, c.getId()));
+    }
     @JavascriptInterface public void save(String name, String mime, String text) {
       try { store(name, mime, new ByteArrayInputStream(text.getBytes("UTF-8"))); } catch (IOException e) { toast("Não consegui salvar"); }
     }

@@ -1,3 +1,5 @@
+import { customize } from './customize.js';
+import { look, paintChat } from './look.js';
 import { attempt, chooseBox, confirmBox, copy, dateTime, dayKey, dayLabel, dialog, h, icon, iconBtn, menu, menuAt, plural, relTime, save, toast } from './util.js';
 import { api } from './api.js';
 import { DURATION, chatAvatar, chatTitle, isMuted, nameOf, on as listen, plainText, pushName, putUsers, snippet, state, tickIcon, user, userAvatar } from './store.js';
@@ -9,7 +11,6 @@ import { emojiPanel } from './emoji.js';
 
 let current = null;
 export const currentChat = () => current;
-const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 export function presence(c) {
   const t = typingText(c);
@@ -46,6 +47,7 @@ export function openChat(chat, root, ui) {
   const box = composer(chat, { submit: (body, x) => { submit(chat.id, body, x); if (newer) toEnd(); }, edit: (id, text) => attempt(() => api.patch(`/messages/${id}`, { text })) });
 
   root.replaceChildren(h('section.chat', { ondragover: (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); drop.hidden = false; } }, ondrop: (e) => { e.preventDefault(); drop.hidden = true; if (e.dataTransfer.files.length && !foot.dataset.locked) box.sendFiles([...e.dataTransfer.files]); } }, head, pins, banner, h('div.list-wrap', list, down), foot, drop));
+  paintChat(root.firstChild, chat.id);
   drop.addEventListener('dragleave', () => (drop.hidden = true));
 
   function paintHead() {
@@ -73,6 +75,7 @@ export function openChat(chat, root, ui) {
       ['square-check', 'Selecionar mensagens', () => { selecting = true; root.firstChild.classList.add('selecting'); paintHead(); }],
       [isMuted(x) ? 'bell' : 'bell-off', isMuted(x) ? 'Ativar notificações' : 'Silenciar', () => muteMenu(x)],
       !x.left && ['timer', 'Mensagens temporárias', () => disappearing(x)],
+      ['palette', 'Aparência', () => customize(x.id)],
       ['download', 'Exportar conversa', exportChat],
       ['eraser', 'Limpar conversa', () => clearChat(x)],
     ]);
@@ -216,7 +219,7 @@ export function openChat(chat, root, ui) {
     const normal = !m.deleted && !['call', 'system'].includes(m.type);
     const isAdmin = ch.type === 'direct' || ch.role === 'admin';
     let close;
-    const quick = normal && !ch.left && h('div.quick', QUICK.map((e) => h('button', { type: 'button', class: m.reactions.some((r) => r.userId === state.me.id && r.emoji === e) ? 'on' : '', onclick: () => { close(); react(m, e); } }, e)), iconBtn('plus', 'Outra reação', () => { close(); const d = dialog('Reagir', emojiPanel((e) => { d.close(); react(m, e); }), { cls: 'small' }); }));
+    const quick = normal && !ch.left && h('div.quick', look.quick.map((e) => h('button', { type: 'button', class: m.reactions.some((r) => r.userId === state.me.id && r.emoji === e) ? 'on' : '', onclick: () => { close(); react(m, e); } }, e)), iconBtn('plus', 'Outra reação', () => { close(); const d = dialog('Reagir', emojiPanel((e) => { d.close(); react(m, e); }), { cls: 'small' }); }));
     close = menu(x, y, [
       normal && active && ['reply', 'Responder', () => box.reply(m)],
       normal && ch.type === 'group' && !mine && ['message-circle', 'Conversar em particular', () => document.dispatchEvent(new CustomEvent('open-user-chat', { detail: m.senderId }))],
@@ -336,6 +339,7 @@ export function openChat(chat, root, ui) {
     for (const m of msgs) if (d.ticks[m.id]) { m.tick = d.ticks[m.id]; find(m)?.querySelector('.foot .tick')?.replaceWith(tickIcon(m.tick)); }
   });
   on('progress', (p) => { const i = p.chatId === chat.id && find({ clientId: p.clientId })?.querySelector('.progress i'); if (i) i.style.width = p.progress * 100 + '%'; });
+  on('look', () => paintChat(root.firstChild, chat.id));
   on('typing', (id) => id === chat.id && !selecting && paintHead());
   on('users', () => { if (!selecting) paintHead(); paintBanner(); paintFoot(); });
   on('chat', (x) => { if (x.id !== chat.id) return; chat.members = x.members; if (!selecting) paintHead(); paintFoot(); paintPins(); paintBanner(); });

@@ -7,7 +7,7 @@ import express from 'express';
 import sharp from 'sharp';
 import * as cloud from './cloud.js';
 import { config } from './config.js';
-import { all, get, run, setSetting } from './db.js';
+import { all, get, run, setSetting, setting } from './db.js';
 import { hub } from './hub.js';
 import { webmToOgg } from './ogg.js';
 import { publicKey, subscribe } from './push.js';
@@ -50,7 +50,7 @@ api.get('/bootstrap', (req, res) => {
   const contacts = st.listContacts();
   const blocked = all('SELECT id FROM people WHERE blocked=1').map((p) => p.id);
   const ids = [...chats.flatMap(st.chatPeople), ...contacts.map((c) => c.userId), ...statuses.flatMap((s) => [s.userId, ...(s.views ?? []).map((v) => v.userId)]), ...blocked, st.myId()];
-  res.json({ me: W.meView(), link: W.link.status, cloud: config.cloud, archive: W.archiveMode(), drive: cloud.problem(), chats, statuses, contacts, users: st.usersView(ids), maxUpload: config.maxUpload });
+  res.json({ me: W.meView(), link: W.link.status, cloud: config.cloud, archive: W.archiveMode(), look: lookNow(), drive: cloud.problem(), chats, statuses, contacts, users: st.usersView(ids), maxUpload: config.maxUpload });
 });
 
 /* ---------- perfil ---------- */
@@ -158,8 +158,8 @@ const CACHE = config.cloud ? 'no-store' : 'private, max-age=86400'; // com o Dri
 const REMOTE = /^[ms]\d{10,16}$/;
 /** m123 = mídia de mensagem, s123 = de status, avatar-x = foto de perfil, o resto = enviado por mim. */
 async function locate(id) {
-  if (/^(avatar|fig)-[\w-]+$/.test(id)) await cloud.ensure(id);
-  if (/^avatar-[\w-]+$/.test(id)) return { file: st.mediaPath(id), mime: 'image/jpeg', name: 'foto.jpg' };
+  if (/^(avatar|fig|fundo)-[\w-]+$/.test(id)) await cloud.ensure(id);
+  if (/^(avatar|fundo)-[\w-]+$/.test(id)) return { file: st.mediaPath(id), mime: 'image/jpeg', name: 'foto.jpg' };
   if (REMOTE.test(id)) {
     const media = get(`SELECT media FROM ${id[0] === 's' ? 'statuses' : 'messages'} WHERE id=?${id[0] === 's' ? '' : ' AND view_once=0'}`, Number(id.slice(1)))?.media;
     need(media, 404, 'Arquivo não encontrado');
@@ -619,6 +619,25 @@ api.get('/photo/:kind/:id', async (req, res) => {
   const jid = req.params.kind === 'chat' ? st.needChat(req.params.id).jid : st.jidOf(intq(req.params.id));
   const data = (await W.bigPhoto(jid)) ?? fail(404, 'Sem foto');
   res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': CACHE }).send(data);
+});
+/* ---------- aparência ---------- */
+const papers = (x) => new Set([x?.photo, ...Object.values(x?.chats ?? {}).map((c) => c?.photo)].filter((id) => /^fundo-[\w-]+$/.test(id ?? '')));
+const lookNow = () => JSON.parse(setting('aparencia') ?? 'null');
+api.put('/look', (req, res) => {
+  const x = req.body;
+  need(x && typeof x === 'object' && !Array.isArray(x) && JSON.stringify(x).length < 200_000, 400, 'Aparência inválida');
+  const used = papers(x);
+  for (const id of papers(lookNow())) if (!used.has(id)) st.dropMedia(id);
+  setSetting('aparencia', JSON.stringify(x));
+  hub.send('look', { look: x });
+  res.json(ok);
+});
+api.post('/look/photo', async (req, res) => {
+  const data = await sharp(st.filePath(upload(req.body?.file).id)).rotate().resize(1800, 1800, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 84 }).toBuffer().then(own).catch(() => fail(400, 'Foto inválida'));
+  const id = 'fundo-' + token(9);
+  await fs.promises.writeFile(st.mediaPath(id), data);
+  cloud.put(id);
+  res.json({ id });
 });
 api.put('/archive', (req, res) => {
   need(['novas', 'todas', 'nao'].includes(req.body?.mode), 400, 'Opção inválida');

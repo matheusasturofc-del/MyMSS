@@ -1,3 +1,4 @@
+import { look } from './look.js';
 import { attempt, clock, dialog, h, icon, iconBtn, menuAt, norm, pickFiles, resizeImage, toast } from './util.js';
 import { api, send as wsSend } from './api.js';
 import { nameOf, snippet, state, user, userAvatar } from './store.js';
@@ -17,11 +18,11 @@ export function composer(chat, { submit, edit }) {
   const suggest = h('div.suggest', { hidden: true });
   const panel = h('div', { hidden: true });
   const input = h('textarea', {
-    rows: 1, placeholder: 'Mensagem', 'aria-label': 'Mensagem', maxLength: 10000, enterKeyHint: touch ? 'enter' : 'send',
+    rows: 1, placeholder: 'Mensagem', 'aria-label': 'Mensagem', maxLength: 10000, enterKeyHint: touch && !look.enter ? 'enter' : 'send',
     oninput: () => { grow(); typing('text'); suggestMentions(); },
     onkeydown: (e) => {
       if (!suggest.hidden && ['Enter', 'Tab'].includes(e.key)) { e.preventDefault(); suggest.firstChild?.click(); return; }
-      if (e.key === 'Enter' && !e.shiftKey && !touch && !e.isComposing) { e.preventDefault(); go(); }
+      if (e.key === 'Enter' && !e.shiftKey && (!touch || look.enter) && !e.isComposing) { e.preventDefault(); go(); }
       if (e.key === 'Escape' && (reply || editing || !panel.hidden)) { e.stopPropagation(); panel.hidden ? cancel() : (panel.hidden = true); }
       if (e.key === 'ArrowUp' && !input.value && !editing) document.dispatchEvent(new CustomEvent('edit-last'));
     },

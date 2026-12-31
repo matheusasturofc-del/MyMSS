@@ -25,6 +25,7 @@ Alternativa sem o aplicativo, pelo [Termux](https://f-droid.org/packages/com.ter
 ## O que funciona
 
 - Figurinhas salvas no seu WhatsApp e as usadas há pouco, paradas, animadas e com som
+- Aparência do seu jeito: temas, cores, foto de fundo, letra e formato dos balões, também por conversa; listas próprias e reações rápidas
 - Texto, fotos, vídeos, áudio de voz, documentos, localização, contatos e enquetes
 - ✓✓, digitando, online, responder, reagir, encaminhar, editar, apagar para todos, favoritar, fixar, temporárias
 - Grupos: criar, membros, admins, permissões, link de convite, menções
@@ -67,6 +68,6 @@ npm test            # servidor, com um WhatsApp de mentira
 npm run test:e2e    # tela no navegador (precisa do Playwright)
 ```
 
-Código: `server/wa.js` (ligação com o WhatsApp), `server/stickers.js` (figurinhas), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build) e `android/` (aplicativo).
+Código: `server/wa.js` (ligação com o WhatsApp), `server/stickers.js` (figurinhas), `public/js/look.js` (aparência), `server/cloud.js` (Google Drive), `server/routes.js` (API), `server/store.js` (banco SQLite) e `public/` (tela, sem etapa de build) e `android/` (aplicativo).
 
 [Política de privacidade](https://github.com/matheusasturofc-del/MyMSS/blob/HEAD/PRIVACIDADE.md)

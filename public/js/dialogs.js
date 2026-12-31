@@ -1,4 +1,5 @@
-import { attempt, chooseBox, countryOf, dialog, fmtPhone, h, icon, norm, phoneInput, pickFiles, plural, resizeImage, toast } from './util.js';
+import { look, setLook } from './look.js';
+import { attempt, chooseBox, countryOf, dialog, fmtPhone, h, icon, norm, phoneInput, pickFiles, plural, resizeImage, toast, uid } from './util.js';
 import { api, upload } from './api.js';
 import { avatar, chatAvatar, chatTitle, nameOf, state, user, userAvatar } from './store.js';
 import { openDirect, putChat } from './sync.js';
@@ -93,16 +94,32 @@ export function newChat() {
   });
 }
 
+/** Lista de conversas com busca; as marcadas entram em `chosen`. */
+function chatPicker(chosen, allowed = () => true) {
+  const chats = [...state.chats.values()].filter(allowed).sort((a, b) => (b.last?.id ?? 0) - (a.last?.id ?? 0));
+  const box = h('div.pick');
+  const paint = (q = '') => box.replaceChildren(...chats.filter((c) => norm(chatTitle(c)).includes(norm(q))).map((c) => h('button.row', { type: 'button', role: 'checkbox', 'aria-checked': String(chosen.has(c.id)), onclick: () => { chosen.has(c.id) ? chosen.delete(c.id) : chosen.add(c.id); paint(q); } }, chatAvatar(c, 40), h('span.row-main', h('b', chatTitle(c))), h('span.box', { class: chosen.has(c.id) ? 'on' : '' }, chosen.has(c.id) && icon('check', 14)))));
+  paint();
+  return [h('div.field', h('input', { type: 'search', placeholder: 'Buscar conversa', 'aria-label': 'Buscar conversa', oninput: (e) => paint(e.target.value) })), box];
+}
+/** Cria ou muda uma lista própria de conversas (Trabalho, Família…). */
+export function listDialog(old, done) {
+  const chosen = new Set(old?.chats ?? []);
+  const name = h('input', { maxLength: 24, value: old?.name ?? '', placeholder: 'Ex.: Trabalho', autocomplete: 'off' });
+  const rest = () => look.lists.filter((l) => l.id !== old?.id);
+  dialog(old ? 'Editar lista' : 'Nova lista', [h('label.field', h('span', 'Nome da lista'), name), chatPicker(chosen, (c) => c.last || c.type === 'group')], { actions: [
+    old && { label: 'Apagar lista', kind: 'danger', run: () => { setLook({ lists: rest() }); done(null); } },
+    { label: 'Salvar', kind: 'primary', run: () => {
+      if (!name.value.trim()) return toast('Dê um nome à lista', 'bad'), false;
+      const l = { id: old?.id ?? uid(), name: name.value.trim(), chats: [...chosen] };
+      setLook({ lists: old ? look.lists.map((x) => (x.id === l.id ? l : x)) : [...look.lists, l] });
+      done(l.id);
+    } }].filter(Boolean) });
+}
 export function forwardDialog(ids, done) {
   const chosen = new Set();
-  const chats = [...state.chats.values()].filter((c) => !c.left && !(c.adminsSend && c.role !== 'admin')).sort((a, b) => (b.last?.id ?? 0) - (a.last?.id ?? 0));
-  const box = h('div.pick');
-  const paint = (q = '') => box.replaceChildren(...chats.filter((c) => norm(chatTitle(c)).includes(norm(q))).map((c) => {
-    const row = h('button.row', { type: 'button', role: 'checkbox', 'aria-checked': String(chosen.has(c.id)), onclick: () => { chosen.has(c.id) ? chosen.delete(c.id) : chosen.add(c.id); paint(q); } }, chatAvatar(c, 40), h('span.row-main', h('b', chatTitle(c))), h('span.box', { class: chosen.has(c.id) ? 'on' : '' }, chosen.has(c.id) && icon('check', 14)));
-    return row;
-  }));
-  paint();
-  dialog('Encaminhar para…', [h('div.field', h('input', { type: 'search', placeholder: 'Buscar conversa', 'aria-label': 'Buscar conversa', oninput: (e) => paint(e.target.value) })), box], { actions: [{ label: 'Encaminhar', kind: 'primary', run: async () => {
+  const list = chatPicker(chosen, (c) => !c.left && !(c.adminsSend && c.role !== 'admin'));
+  dialog('Encaminhar para…', list, { actions: [{ label: 'Encaminhar', kind: 'primary', run: async () => {
     if (!chosen.size) return toast('Escolha uma conversa', 'bad'), false;
     const r = await attempt(() => api.post('/forward', { ids, chatIds: [...chosen] }));
     if (!r) return false;

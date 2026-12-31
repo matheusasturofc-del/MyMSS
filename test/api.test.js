@@ -424,3 +424,16 @@ test('figurinhas recentes que chegam no histórico', async () => {
   assert.deepEqual((await req('GET', `/files/${got.id}`)).body, d);
   assert.ok(fake.calls.some((c) => c[0] === 'profilePictureUrl' && c[1] === GROUP), 'pede as fotos depois do histórico');
 });
+
+test('aparência: guarda, traz de volta e apaga a foto de fundo que não é mais usada', async () => {
+  const png = Buffer.from(await sharp({ create: { width: 60, height: 90, channels: 3, background: '#234' } }).png().toBuffer());
+  const photo = async () => (await ok('POST', '/look/photo', { file: (await ok('POST', '/files?name=f.png', png, { 'content-type': 'image/png' })).id })).id;
+  const [a, b] = [await photo(), await photo()];
+  await ok('PUT', '/look', { wall: 'foto', photo: a, chats: { 1: { wall: 'foto', photo: b } } });
+  assert.equal((await ok('GET', '/bootstrap')).look.photo, a);
+  assert.equal((await sharp((await req('GET', `/files/${a}`)).body).metadata()).format, 'jpeg');
+  await ok('PUT', '/look', { wall: null, photo: null, chats: { 1: { wall: 'foto', photo: b } } });
+  assert.equal((await req('GET', `/files/${a}`)).status, 404);
+  assert.equal((await req('GET', `/files/${b}`)).status, 200);
+  assert.equal((await req('PUT', '/look', [1])).status, 400);
+});

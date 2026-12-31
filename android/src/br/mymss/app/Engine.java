@@ -117,7 +117,8 @@ public class Engine extends Service {
       case "notify":
         long chat = e.optLong("chatId");
         Intent i = new Intent(this, MainActivity.class).putExtra("chat", chat).setAction("chat" + chat);
-        nm.notify(tag, 2, builder(tag.equals("call") ? "calls" : "messages").setContentTitle(e.optString("title")).setContentText(e.optString("body"))
+        String own = "chat-" + chat; // conversa com som próprio
+        nm.notify(tag, 2, builder(tag.equals("call") ? "calls" : nm.getNotificationChannel(own) != null ? own : "messages").setContentTitle(e.optString("title")).setContentText(e.optString("body"))
           .setStyle(new Notification.BigTextStyle().bigText(e.optString("body"))).setAutoCancel(true)
           .setCategory(tag.equals("call") ? Notification.CATEGORY_CALL : Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE)
           .setTimeoutAfter(tag.equals("call") ? 45_000 : 0)

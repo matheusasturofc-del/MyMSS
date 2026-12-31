@@ -1,3 +1,4 @@
+import { customize } from './customize.js';
 import { attempt, bytes, chooseBox, confirmBox, copy, dialog, fileUrl, fmtPhone, h, icon, iconBtn, menuAt, plural, promptBox, relTime } from './util.js';
 import { api } from './api.js';
 import { DURATION, chatAvatar, chatTitle, isMuted, nameOf, pushName, putUsers, state, user, userAvatar } from './store.js';
@@ -31,6 +32,8 @@ export function infoPane(chat, close) {
     h('section.card',
       item('image', 'Mídia, documentos e links', null, () => gallery(c)),
       item(isMuted(c) ? 'bell-off' : 'bell', 'Notificações', isMuted(c) ? 'Silenciadas' : 'Ativas', () => muteMenu(c)),
+      window.MyMSSApp?.chatNotices && item('bell', 'Som desta conversa', 'Toque e vibração próprios', () => window.MyMSSApp.chatNotices(String(c.id), chatTitle(c))),
+      item('palette', 'Aparência', 'Cores e fundo só desta conversa', () => customize(c.id)),
       !c.left && item('timer', 'Mensagens temporárias', c.disappear ? DURATION[c.disappear] : 'Desativadas', group && !admin && c.adminsEdit ? null : () => disappearing(c))),
     group && admin && h('section.card', h('h3', 'Permissões'),
       item('message-circle', 'Quem envia mensagens', c.adminsSend ? 'Só admins' : 'Todos', async () => { const v = await chooseBox('Quem envia mensagens', [[false, 'Todos'], [true, 'Só admins']], c.adminsSend); if (v != null) patch({ adminsSend: v }); }),
