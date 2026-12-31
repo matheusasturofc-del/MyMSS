@@ -1,3 +1,4 @@
+import { playSticker, stickerArt } from './sticker.js';
 import { bytes, clock, dateTime, fileUrl, fmtPhone, h, icon, time, attempt, dialog, iconBtn, toast } from './util.js';
 import { api } from './api.js';
 import { callText, colorOf, nameOf, pushName, snippet, state, systemText, tickIcon, user, userAvatar } from './store.js';
@@ -129,7 +130,9 @@ export const videoThumb = (m) => (m.localUrl ? h('video', { src: m.localUrl + '#
 const BODY = {
   image: (m) => mediaBox(m, h('img', { src: m.localUrl || fileUrl(m.media), alt: m.text || 'Foto', loading: 'lazy' })),
   video: (m) => mediaBox(m, [videoThumb(m), h('span.play-over', icon('play', 28)), m.meta.duration && h('span.dur', clock(m.meta.duration))]),
-  sticker: (m) => h('button.sticker-img', { type: 'button', 'aria-label': 'Figurinha', onclick: () => stickerDialog(m) }, h('img', { src: m.localUrl || fileUrl(m.media), alt: 'Figurinha', loading: 'lazy' })),
+  sticker: (m) => h('div.sticker-box',
+    h('button.sticker-img', { type: 'button', 'aria-label': 'Figurinha', onclick: () => stickerDialog(m) }, stickerArt({ file: m.media, url: m.localUrl, lottie: m.meta.lottie })),
+    m.meta.sound && h('button.sticker-snd', { type: 'button', 'aria-label': 'Tocar o som', onclick: () => playSticker(m.media) }, icon('volume-2', 16))),
   audio: (m) => h('div.audio-row', m.meta.voice && userAvatar(m.senderId, 40), audioView(m.media || m.clientId, m.meta, m.localUrl)),
   document: (m) => h('a.doc', { href: m.media ? fileUrl(m.media, true) : '#', download: m.media?.name ?? '' }, h('span.doc-ic', icon('file-text')), h('span', h('b', m.media?.name ?? m.localName ?? 'Documento'), h('small', [ext(m.media?.name ?? m.localName), m.media && bytes(m.media.size)].filter(Boolean).join(' · '))), icon('download', 18)),
   location: (m) => h('a.location', { href: `https://www.openstreetmap.org/?mlat=${m.meta.lat}&mlon=${m.meta.lng}#map=16/${m.meta.lat}/${m.meta.lng}`, target: '_blank', rel: 'noopener noreferrer' }, h('span.map', icon('map-pin', 34)), h('b', m.meta.live ? 'Localização em tempo real' : 'Localização'), h('small', `${(m.meta.lat ?? 0).toFixed(5)}, ${(m.meta.lng ?? 0).toFixed(5)} · abrir no mapa`)),
@@ -142,13 +145,15 @@ const ext = (n = '') => (n.includes('.') ? n.split('.').pop().toUpperCase().slic
 
 function stickerDialog(m) {
   if (m.pending) return;
-  const d = dialog('Figurinha', h('img.sticker-big', { src: fileUrl(m.media), alt: 'Figurinha' }), {
+  const hush = m.meta.sound && playSticker(m.media);
+  const d = dialog('Figurinha', stickerArt({ file: m.media, lottie: m.meta.lottie }, 'sticker-big'), {
     cls: 'small',
     actions: [
       { label: 'Remover das minhas', run: () => attempt(() => api.put(`/stickers/${m.media.id}`, { on: false }), 'Removida') },
       { label: 'Salvar figurinha', kind: 'primary', run: () => attempt(() => api.put(`/stickers/${m.media.id}`, { on: true }), 'Figurinha salva') },
     ],
   });
+  if (hush) d.el.addEventListener('close', hush);
   return d;
 }
 function pollView(m) {

@@ -23,7 +23,10 @@ const syncing = h('div.offline.syncing', { hidden: true, role: 'status' });
 
 /* ---------- navegação: o botão voltar do celular funciona ---------- */
 function apply() {
-  document.body.dataset.view = state.chatId ? (infoOpen ? 'info' : 'chat') : 'list';
+  const { dataset } = document.body;
+  const view = state.chatId ? (infoOpen ? 'info' : 'chat') : 'list';
+  if (dataset.view && dataset.view !== view) dataset.from = dataset.view; // a animação depende de onde a pessoa estava
+  dataset.view = view;
 }
 async function openById(id, jump) {
   const chat = state.chats.get(id) ?? (await attempt(() => fetchChat(id)));
@@ -64,7 +67,9 @@ function paintInfo() {
   const c = state.chats.get(state.chatId);
   if (!infoOpen || !c) return;
   const y = side.querySelector('.scroll')?.scrollTop ?? 0;
+  const first = !side.firstChild;
   side.replaceChildren(infoPane(c, () => closeInfo()));
+  if (first) side.firstChild.classList.add('enter');
   side.querySelector('.scroll').scrollTop = y;
 }
 addEventListener('popstate', (e) => {

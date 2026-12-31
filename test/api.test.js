@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import sharp from 'sharp';
 import WebSocket from 'ws';
-import { ANA, ANA_LID, BIA, GROUP, fake, history, makeSocket, receive, stub } from './fake.js';
+import { ANA, ANA_LID, BIA, GROUP, fake, favorite, history, makeSocket, receive, stub } from './fake.js';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-'));
 const { startApp } = await import('../server/app.js');
@@ -208,7 +208,7 @@ test('reação, favorita, fixada, enquete e temporárias', async () => {
 
 test('mídia: recebe, baixa só quando pedida, envia e não executa HTML', async () => {
   const c = chatOf('+5511912345671');
-  const jpg = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#0a0' } }).jpeg().toBuffer();
+  const jpg = Buffer.from(await sharp({ create: { width: 40, height: 30, channels: 3, background: '#0a0' } }).jpeg().toBuffer());
   await receive(ANA, { image: jpg, caption: 'olha' });
   const m = (await page(c)).at(-1);
   assert.equal(m.type, 'image');
@@ -216,7 +216,7 @@ test('mídia: recebe, baixa só quando pedida, envia e não executa HTML', async
   assert.equal(got.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(got.body, jpg);
 
-  const png = await sharp({ create: { width: 300, height: 200, channels: 4, background: '#00f' } }).png().toBuffer();
+  const png = Buffer.from(await sharp({ create: { width: 300, height: 200, channels: 4, background: '#00f' } }).png().toBuffer());
   const up = await ok('POST', '/files?name=a.png', png, { 'content-type': 'image/png' });
   const s = await send(c, { type: 'image', media: up.id, text: 'eu' });
   assert.equal(s.meta.w, 300);
@@ -340,3 +340,87 @@ test('desconectar pelo celular pede outro QR; sair apaga tudo daqui', async () =
   assert.equal(boot.chats.filter((c) => c.type === 'direct').length, 0);
   assert.equal(fs.readdirSync(path.join(process.env.DATA_DIR, 'media')).length, 0);
   });
+
+/** Zip mínimo, sem compressão, com um arquivo só. */
+function zip(name, data) {
+  const n = Buffer.from(name), local = Buffer.alloc(30), dir = Buffer.alloc(46), end = Buffer.alloc(22);
+  local.writeUInt32LE(0x04034b50); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(n.length, 26);
+  dir.writeUInt32LE(0x02014b50); dir.writeUInt32LE(data.length, 20); dir.writeUInt32LE(data.length, 24); dir.writeUInt16LE(n.length, 28);
+  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(30 + n.length + data.length, 16);
+  return Buffer.concat([local, n, data, dir, n, end]);
+}
+/** Meio segundo de silêncio em M4A não cabe aqui; um Ogg Opus com 25 pacotes de 20 ms serve. */
+async function ogg() {
+  const { crc32 } = await import('node:zlib');
+  assert.ok(crc32);
+  const page = (seq, type, gran, packets) => {
+    const segs = packets.flatMap((p) => [...Array(Math.floor(p.length / 255)).fill(255), p.length % 255]);
+    const h = Buffer.alloc(27 + segs.length);
+    h.write('OggS'); h[5] = type; h.writeBigUInt64LE(BigInt(gran), 6); h.writeUInt32LE(7, 14); h.writeUInt32LE(seq, 18); h[26] = segs.length; Buffer.from(segs).copy(h, 27);
+    const b = Buffer.concat([h, ...packets]);
+    let c = 0;
+    for (const x of b) { c ^= x << 24; for (let i = 0; i < 8; i++) c = c & 0x80000000 ? (c << 1) ^ 0x04c11db7 : c << 1; }
+    b.writeUInt32LE(c >>> 0, 22);
+    return b;
+  };
+  const head = Buffer.from('4f707573486561640101000080bb0000000000', 'hex');
+  const tags = Buffer.concat([Buffer.from('OpusTags'), Buffer.from([1, 0, 0, 0, 120, 0, 0, 0, 0])]);
+  return Buffer.concat([page(0, 2, 0, [head]), page(1, 0, 0, [tags]), page(2, 4, 24000, Array(25).fill(Buffer.from([0xf8, 0xff, 0xfe])))]);
+}
+const animated = async (hue) => sharp(Buffer.from([...Array(64 * 128)].flatMap((_, i) => (i < 64 * 64 ? [hue, 20, 20, 255] : [20, hue, 20, 255]))), { raw: { width: 64, height: 128, channels: 4, pageHeight: 64 } }).webp({ loop: 0, delay: [100, 100] }).toBuffer();
+
+test('figurinhas salvas no WhatsApp: animadas, com som, Lottie, vencidas e desmarcadas', async () => {
+  const before = (await ok('GET', '/stickers')).length;
+  const [a, b, c] = [await animated(200), await animated(120), await animated(60)];
+  const sound = await ogg();
+  const was = zip('animation/animation.json', Buffer.from(JSON.stringify({ v: '5.7', fr: 30, ip: 0, op: 30, w: 512, h: 512, layers: [] })));
+  await favorite(a, { at: 1e12 });
+  await favorite(b, { sound, at: 2e12 });
+  await favorite(was, { lottie: true, at: 3e12 });
+  const list = await until(async () => { const l = await ok('GET', '/stickers'); return l.length === before + 3 && l; }, 'três favoritas');
+  assert.deepEqual(list.slice(0, 2).map((s) => [s.mime, s.sound, s.saved]), [['application/was', false, true], ['image/webp', true, true]]);
+  assert.deepEqual((await req('GET', `/files/${list[1].id}`)).body, b);
+  const snd = await req('GET', `/files/${list[1].id}?sound`);
+  assert.equal(snd.headers.get('content-type'), 'audio/ogg');
+  assert.deepEqual(snd.body, sound);
+  assert.equal((await ok('GET', `/files/${list[0].id}?lottie`)).w, 512);
+  assert.equal((await req('GET', `/files/${list[1].id}?lottie`)).status, 404);
+
+  await receive(ANA, { text: 'oi de novo' });
+  await reload();
+  // Enviar: animada com som e Lottie saem no formato que o WhatsApp usa.
+  const chat = chatOf('+5511912345671');
+  const m = await send(chat, { type: 'sticker', media: list[1].id });
+  assert.equal(m.meta.sound, true);
+  assert.equal(fake.sent.at(-1).message.audioStickerMessage.message.stickerMessage.isAnimated, true);
+  assert.deepEqual((await req('GET', `/files/${m.media.id}?sound`)).body, sound);
+  const l = await send(chat, { type: 'sticker', media: list[0].id });
+  assert.deepEqual([l.type, l.meta.lottie, l.media.mime], ['sticker', true, 'application/was']);
+  const wire = fake.sock.config.patchMessageBeforeSending(fake.sent.at(-1).message);
+  assert.ok(wire.lottieStickerMessage.message.stickerMessage.isLottie && !wire.stickerMessage);
+
+  // Receber uma Lottie embrulhada e guardar.
+  await receive(ANA, { sticker: was, mimetype: 'application/was', isLottie: true });
+  const raw = (await page(chat)).at(-1);
+  assert.equal(raw.meta.lottie, true);
+  assert.equal((await ok('GET', `/files/${raw.media.id}?lottie`)).h, 512);
+
+  // Link vencido: pede ao celular uma vez e usa a resposta.
+  const { k } = await favorite(c, { dead: true });
+  const ask = await until(() => lastCall('sendPeerDataOperationMessage'));
+  assert.deepEqual(ask[1].requestStickerReupload, [{ fileSha256: k }]);
+  const { x } = await favorite(c, { on: true });
+  fake.sock.emit('messages.upsert', { type: 'append', messages: [{ key: { remoteJid: ANA, fromMe: true, id: 'PDO1' }, message: { protocolMessage: { peerDataOperationRequestResponseMessage: { peerDataOperationResult: [{ stickerMessage: x }] } } } }] });
+  await until(async () => (await ok('GET', '/stickers')).length === before + 4);
+  await favorite(c, { on: false });
+  await until(async () => (await ok('GET', '/stickers')).length === before + 3);
+});
+test('figurinhas recentes que chegam no histórico', async () => {
+  const { proto } = await import('baileys');
+  const d = await animated(33);
+  const { x } = await favorite(d, { on: false });
+  proto.HistorySync.decode(proto.HistorySync.encode(proto.HistorySync.fromObject({ syncType: 5, recentStickers: [{ ...x, lastStickerSentTs: 1 }] })).finish());
+  const got = await until(async () => (await ok('GET', '/stickers')).find((s) => !s.saved));
+  assert.deepEqual((await req('GET', `/files/${got.id}`)).body, d);
+  assert.ok(fake.calls.some((c) => c[0] === 'profilePictureUrl' && c[1] === GROUP), 'pede as fotos depois do histórico');
+});

@@ -15,6 +15,21 @@ export const isViewOnce = (msg) => {
   return !!(msg.key?.isViewOnce || inner.viewOnceMessage || inner.viewOnceMessageV2 || inner.viewOnceMessageV2Extension || c.imageMessage?.viewOnce || c.videoMessage?.viewOnce || c.audioMessage?.viewOnce);
 };
 
+/** Figurinha Lottie vem embrulhada num formato que a biblioteca não abre. */
+export function unwrap(message) {
+  const e = message?.ephemeralMessage?.message;
+  if (e?.lottieStickerMessage) return { ...message, ephemeralMessage: { message: unwrap(e) } };
+  const inner = message?.lottieStickerMessage?.message;
+  if (!inner?.stickerMessage) return message;
+  const { lottieStickerMessage, ...rest } = message;
+  return { ...rest, stickerMessage: inner.stickerMessage };
+}
+export const wrap = (message) => {
+  if (!message?.stickerMessage?.isLottie || message.stickerMessage.audioMessage) return message;
+  const { stickerMessage, ...rest } = message;
+  return { ...rest, lottieStickerMessage: { message: { stickerMessage } } };
+};
+
 /** Conteúdo -> {type, text, meta, media, ctx} ou null quando não é algo para mostrar. */
 export function parseContent(message) {
   const c = normalizeMessageContent(message);
@@ -28,7 +43,7 @@ export function parseContent(message) {
   if ((x = c.imageMessage)) return out('image', x.caption, dims(x), media(x, 'foto.jpg'), x);
   if ((x = c.videoMessage ?? c.ptvMessage)) return out('video', x.caption, dims(x), media(x, 'video.mp4'), x);
   if ((x = c.audioMessage)) return out('audio', '', { voice: !!x.ptt, duration: x.seconds || 0, wave: x.waveform?.length ? [...x.waveform].map((n) => Math.min(100, n)) : undefined }, media(x, x.ptt ? 'audio.ogg' : 'audio.mp3'), x);
-  if ((x = c.stickerMessage)) return out('sticker', '', dims(x), media(x, 'figurinha.webp'), x);
+  if ((x = c.stickerMessage)) return out('sticker', '', { ...dims(x), sound: !!x.audioMessage || undefined, lottie: !!x.isLottie || undefined }, media(x, 'figurinha.webp'), x);
   if ((x = c.documentMessage)) return out('document', x.caption, {}, media(x, x.fileName || x.title || 'documento'), x);
   if ((x = c.locationMessage ?? c.liveLocationMessage)) return out('location', [x.name, x.address, x.caption].filter(Boolean).join('\n'), { lat: x.degreesLatitude, lng: x.degreesLongitude, live: !!c.liveLocationMessage }, null, x);
   if ((x = c.contactMessage ?? c.contactsArrayMessage?.contacts?.[0])) {

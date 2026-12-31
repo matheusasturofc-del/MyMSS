@@ -180,5 +180,20 @@ dialog.viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none;
   .self { bottom: 120px; } .tiles[data-n="2"] { grid-template-columns: 1fr; } .tiles[data-n="5"], .tiles[data-n="6"], .tiles[data-n="7"] { grid-template-columns: 1fr 1fr; }
   .search, input, textarea, select { font-size: 16px; }
 }
+/* Movimento: só opacidade e posição, que não pesam no celular. */
+.sticker-box { position: relative; width: max-content; } .lottie { display: grid; place-items: center; width: 160px; height: 160px; } .lottie.sticker-big { width: 220px; height: 220px; } .stickers .lottie { width: 100%; height: 100%; }
+.sticker-snd { position: absolute; right: 0; bottom: 0; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); box-shadow: 0 1px 5px var(--shade); }
+.stickers button { position: relative; } .stickers .snd { position: absolute; right: 4px; bottom: 4px; width: 20px; height: 20px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; } .stickers .wide-row { grid-column: 1 / -1; padding: 8px 6px 2px; color: var(--ink-2); font-size: 14px; } .stickers button.wide-row { height: 44px !important; color: var(--link); }
+:root { --ease: cubic-bezier(.2, .8, .2, 1); }
+@keyframes fade { from { opacity: 0; } } @keyframes rise { from { opacity: 0; transform: translateY(10px); } } @keyframes pop { from { opacity: 0; transform: scale(.94); } }
+@keyframes from-right { from { opacity: 0; transform: translateX(28%); } } @keyframes from-left { from { opacity: 0; transform: translateX(-14%); } } @keyframes toast { from { opacity: 0; transform: translate(-50%, 14px); } }
+.chat > .chat-head { animation: fade .18s; } .messages.ready { animation: fade .22s; } .msg.new { animation: rise .24s var(--ease); }
+.chat-row, .row, .btn, .icon-btn, .nav button { transition: background-color .15s, transform .15s var(--ease); } .chat-row:active, .btn:active, .icon-btn:active, .nav button:active, .stickers button:active { transform: scale(.97); }
+dialog.modal[open] { animation: pop .2s var(--ease); } dialog.modal::backdrop { animation: fade .2s; } .menu { animation: pop .14s var(--ease); } .toast { animation: toast .22s var(--ease); } .emoji-panel { animation: rise .2s var(--ease); }
+.enter { animation: from-right .26s var(--ease); }
+@media (max-width: 760px) {
+  body[data-view=chat][data-from=list] .main { animation: from-right .26s var(--ease); } body[data-view=chat][data-from=info] .main { animation: fade .15s; }
+  body[data-view=list][data-from] .pane { animation: from-left .24s var(--ease); }
+}
 @media (prefers-reduced-motion: reduce) { * { animation-duration: .01s !important; transition: none !important; } }
 .pair-code { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 16px 8px; margin-top: 16px; border-radius: 14px; background: var(--mine); color: var(--ink); font-size: clamp(26px, 8vw, 36px); font-weight: 700; letter-spacing: .06em; }

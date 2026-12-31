@@ -1,5 +1,5 @@
 #!/bin/bash
-# Monta o aplicativo Android. Precisa de: Java 17+, Node, e do SDK (build-tools e platform 35) em $ANDROID_SDK_ROOT.
+# Monta o aplicativo Android. Precisa de: Java 17+, Node, clang, lld, e do SDK (build-tools e platform 35) em $ANDROID_SDK_ROOT.
 # Uso: KEYSTORE=chave.jks KEYPASS=senha android/build.sh [aarch64|x86_64] saida.apk
 set -euo pipefail
 arch=${1:-aarch64}; out=$(realpath -m "${2:-MyMSS.apk}")
@@ -40,12 +40,12 @@ while todo:
     open(f'{dst}/{name}', 'wb').write(b)
 print('motor:', ' '.join(sorted(done)))
 PY
+icu=$(ls "$w"/apk/lib/$abi/libicudata*.so); python3 "$root/android/enxugar.py" "$icu" "$w/$(basename "$icu")" $arch; mv "$w/$(basename "$icu")" "$icu"
 
 # Programa
 cp -R "$root"/{server,public,package.json,package-lock.json} "$w/app/"
 (cd "$w/app" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --os=android --cpu=$cpu)
-rm -rf "$w/app/node_modules/@img/"sharp-l* "$w/app/node_modules/.bin"
-find "$w/app/node_modules" -type f \( -name '*.map' -o -name '*.md' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.ts' \) -delete
+bash "$root/android/podar.sh" "$w/app/node_modules"
 cp "$w"/root/ca-certificates/data/data/com.termux/files/usr/etc/tls*/cert.pem "$w/app/cert.pem"
 (cd "$w/app" && zip -qr -1 "$w/apk/assets/app.zip" .)
 

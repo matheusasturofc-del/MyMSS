@@ -4,6 +4,7 @@ import { nameOf, state, userAvatar } from './store.js';
 import { uploadAvatar } from './dialogs.js';
 
 const WHO = [['all', 'Todos'], ['contacts', 'Meus contatos'], ['none', 'Ninguém']];
+const KEEP = { novas: 'As novas, assim que chegam', todas: 'Todas, também as antigas', nao: 'Só as que eu abrir' };
 const who = Object.fromEntries(WHO);
 const item = (ic, label, sub, fn, kind) => h('button.row.item', { type: 'button', class: kind, onclick: fn }, icon(ic, 20), h('span.row-main', h('b', label), sub && h('small', sub)));
 const patch = (b, ok) => attempt(() => api.patch('/me', b), ok);
@@ -46,6 +47,9 @@ export function settingsPane() {
       item('message-circle', 'Sons', localStorage.sounds === 'off' ? 'Desligados' : 'Ligados', () => { localStorage.sounds = localStorage.sounds === 'off' ? 'on' : 'off'; document.dispatchEvent(new Event('repaint')); }),
       item('palette', 'Tema', { light: 'Claro', dark: 'Escuro' }[localStorage.theme] ?? 'Automático', async () => { const v = await chooseBox('Tema', [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro']], localStorage.theme || 'auto'); if (v) { localStorage.theme = v; window.applyTheme(); document.dispatchEvent(new Event('repaint')); } }),
       item('image', 'Fundo da conversa', { azul: 'Azul', verde: 'Verde', rosa: 'Rosa', liso: 'Liso' }[localStorage.wall] ?? 'Padrão', async () => { const v = await chooseBox('Fundo da conversa', [['padrao', 'Padrão'], ['azul', 'Azul'], ['verde', 'Verde'], ['rosa', 'Rosa'], ['liso', 'Liso']], localStorage.wall || 'padrao'); if (v) { localStorage.wall = v; window.applyTheme(); document.dispatchEvent(new Event('repaint')); } })),
+    state.cloud && h('section.card', h('h3', 'Google Drive'),
+      item('download', 'Guardar fotos, vídeos e arquivos', KEEP[state.archive], async () => { const v = await chooseBox('Guardar no Drive', Object.entries(KEEP), state.archive); if (v && await attempt(() => api.put('/archive', { mode: v }))) { state.archive = v; document.dispatchEvent(new Event('repaint')); } }),
+      h('p.muted', 'O arquivo passa pela sua internet antes de ir para o Drive. "Todas" pode gastar muitos dados: prefira o Wi-Fi.')),
     h('section.card', item('log-out', 'Desconectar o MyMSS', 'As conversas são apagadas daqui e continuam no WhatsApp', async () => { if (await confirmBox('Desconectar?', state.cloud ? 'O MyMSS sai do seu WhatsApp e manda a cópia das conversas para a lixeira do Google Drive. No WhatsApp nada muda.' : 'O MyMSS sai do seu WhatsApp e apaga as conversas daqui. No WhatsApp nada muda.', 'Desconectar', 'danger')) { for (const k of Object.keys(localStorage)) if (/^(draft|outbox):/.test(k)) localStorage.removeItem(k); await attempt(() => api.post('/link/logout')); location.reload(); } }, 'danger')),
   ];
 }

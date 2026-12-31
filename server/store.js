@@ -234,7 +234,7 @@ export function sweep() {
 }
 /** Apaga deste aparelho tudo o que veio da conta. */
 export function wipe() {
-  tx(() => { for (const t of ['messages', 'chats', 'members', 'people', 'reactions', 'votes', 'receipts', 'statuses', 'files', 'settings']) run(`DELETE FROM ${t}`); });
+  tx(() => { for (const t of ['messages', 'chats', 'members', 'people', 'reactions', 'votes', 'receipts', 'statuses', 'files', 'sounds', 'wa_stickers', 'settings']) run(`DELETE FROM ${t}`); });
   presence.clear();
   cloud.clear();
   for (const d of ['files', 'media']) for (const f of fs.readdirSync(path.join(config.filesRoot, d))) fs.rmSync(path.join(config.filesRoot, d, f), { force: true });

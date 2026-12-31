@@ -21,7 +21,7 @@ export function infoPane(chat, close) {
   return h('aside.info', h('header.chat-head', iconBtn('x', 'Fechar', close), h('b', group ? 'Dados do grupo' : 'Dados do contato')), h('div.scroll',
     h('div.hero',
       canEdit ? h('button.pic.has', { type: 'button', 'aria-label': 'Trocar foto do grupo', onclick: async () => { const id = await attempt(uploadAvatar); if (id && id !== true) patch({ avatar: id }); } }, chatAvatar(c, 120), h('span.pic-ic', icon('camera', 18)))
-        : h('button.pic.has', { type: 'button', 'aria-label': 'Ver foto', onclick: () => (group ? c.avatar : u.avatar) && dialog(chatTitle(c), h('img.full', { src: fileUrl(group ? c.avatar : u.avatar), alt: 'Foto de perfil' }), { cls: 'small' }) }, chatAvatar(c, 120)),
+        : h('button.pic.has', { type: 'button', 'aria-label': 'Ver foto', onclick: () => (group ? c.avatar : u.avatar) && dialog(chatTitle(c), h('img.full', { src: `/api/photo/${group ? 'chat/' + c.id : 'person/' + u.id}`, alt: 'Foto de perfil', onerror: (e) => { const small = fileUrl(group ? c.avatar : u.avatar); if (!e.target.src.endsWith(small)) e.target.src = small; } }), { cls: 'small' }) }, chatAvatar(c, 120)),
       h('h2', chatTitle(c), canEdit && iconBtn('pencil', 'Mudar nome', async () => { const v = await promptBox('Nome do grupo', { value: c.name }); if (v?.trim()) patch({ name: v }); })),
       group ? h('p.muted', `Grupo · ${plural(c.members.length, 'participante', 'participantes')}`) : u.phone && h('button.big-phone', { type: 'button', title: 'Copiar número', onclick: () => copy(u.phone) }, fmtPhone(u.phone), icon('copy', 16)),
       !group && pushName(u.id) && h('p.muted', pushName(u.id)),

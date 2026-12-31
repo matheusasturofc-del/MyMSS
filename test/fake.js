@@ -73,11 +73,22 @@ export function makeSocket(config) {
     onWhatsApp: async (p) => (p.includes('0000') ? [] : [{ jid: p.replace('+', '') + '@s.whatsapp.net', exists: true }]),
     fetchBlocklist: async () => [], fetchStatus: async (jid) => [{ id: jid, status: { status: 'Disponível', setAt: new Date() } }],
     fetchPrivacySettings: async () => ({ last: 'all', profile: 'contacts', status: 'all', groupadd: 'all', readreceipts: 'all' }),
-    profilePictureUrl: async () => undefined,
+    profilePictureUrl: async (jid, type) => { fake.calls.push(['profilePictureUrl', jid, type]); return undefined; },
+    sendPeerDataOperationMessage: log('sendPeerDataOperationMessage'),
   };
   for (const f of ['readMessages', 'sendPresenceUpdate', 'presenceSubscribe', 'chatModify', 'star', 'updateBlockStatus', 'addOrEditContact', 'removeContact', 'updateProfileName', 'updateProfileStatus', 'updateProfilePicture', 'removeProfilePicture', 'updateLastSeenPrivacy', 'updateProfilePicturePrivacy', 'updateStatusPrivacy', 'updateGroupsAddPrivacy', 'updateReadReceiptsPrivacy', 'groupLeave', 'groupUpdateSubject', 'groupUpdateDescription', 'groupSettingUpdate', 'groupToggleEphemeral', 'rejectCall', 'fetchMessageHistory']) sock[f] = log(f);
   return (fake.sock = sock);
 }
+
+/** Figurinha marcada como favorita no celular, do jeito que a sincronização da conta a entrega. */
+export async function favorite(data, { on = true, lottie, sound, dead, at = Date.now() } = {}) {
+  const { stickerMessage: x } = (await generateWAMessage(ANA, { sticker: data, ...(sound && { sound }), ...(lottie && { mimetype: 'application/was', isLottie: true }) }, { userJid: ME, upload, logger: silent })).message.audioStickerMessage?.message ?? (await generateWAMessage(ANA, { sticker: data, ...(lottie && { mimetype: 'application/was', isLottie: true }) }, { userJid: ME, upload, logger: silent })).message;
+  const k = Buffer.from(x.fileSha256).toString('base64');
+  if (dead) x.directPath = x.url = '/v/venceu';
+  fake.sock.config.logger.trace({ syncAction: { index: ['favoriteSticker', k], operation: proto.SyncdMutation.SyncdOperation.SET, syncAction: { value: { timestamp: at, stickerAction: { ...pickMedia(x), isFavorite: on, isLottie: !!lottie, audio: x.audioMessage && pickMedia(x.audioMessage) } } } } }, 'processing sync action');
+  return { k, x };
+}
+const pickMedia = ({ url, directPath, mediaKey, fileEncSha256, mimetype }) => ({ url, directPath, mediaKey, fileEncSha256, mimetype });
 
 /** Mensagem recebida de `from` (em `chat`, se for grupo ou status). */
 export async function incoming(from, content, { chat, name = 'Fulano', at = now(), key = {}, ...options } = {}) {

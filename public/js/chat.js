@@ -320,6 +320,7 @@ export function openChat(chat, root, ui) {
     list.querySelector('.empty')?.remove();
     const all = [...msgs, ...pend()];
     append(m, all[all.indexOf(m) - 1] ?? all.at(-2));
+    list.lastElementChild.classList.add('new');
     if (stick) scrollEnd(); else down.hidden = false;
   });
   on('gone', (d) => {
@@ -369,6 +370,7 @@ export function openChat(chat, root, ui) {
       if (unreadAtOpen) unreadFrom = msgs.filter((m) => m.senderId !== state.me.id && !['system', 'call'].includes(m.type)).at(-unreadAtOpen)?.id;
     }
     render();
+    list.classList.add('ready');
     const line = list.querySelector('.unread-line');
     if (line) line.scrollIntoView({ block: 'start' }); else scrollEnd();
     down.hidden = atEnd();

@@ -47,6 +47,7 @@ export async function startApp({ port = config.port, makeSocket } = {}) {
     res.type('html').send(page(done ? 'Drive vinculado!' : 'Não deu certo', done ? 'Pode voltar para o aplicativo MyMSS.' : 'Volte para o aplicativo MyMSS e tente de novo.'));
   });
   app.use('/api', (req, res, next) => (hasKey(req) ? next() : res.status(403).json({ error: 'Abra o MyMSS pelo Termux (digite mymss) ou pelo arquivo de iniciar.' })), api);
+  app.get('/vendor/lottie.js', (req, res) => res.sendFile('node_modules/lottie-web/build/player/lottie_light.min.js', { root }));
   app.get('/vendor/phone.js', (req, res) => res.sendFile('node_modules/libphonenumber-js/bundle/libphonenumber-max.js', { root }));
   app.use('/vendor/figtree', express.static(path.join(root, 'node_modules/@fontsource-variable/figtree/files'), { maxAge: '30d' }));
   app.use(express.static(path.join(root, 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));

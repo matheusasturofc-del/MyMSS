@@ -108,13 +108,13 @@ export function composer(chat, { submit, edit }) {
   }
   function togglePanel() {
     if (!panel.hidden) { panel.hidden = true; return; }
-    panel.replaceChildren(emojiPanel(insert, async (id) => {
-      if (!id) {
+    panel.replaceChildren(emojiPanel(insert, async (s) => {
+      if (!s) {
         const [f] = await pickFiles({ accept: 'image/*' });
         if (!f) return;
         const r = await attempt(() => resizeImage(f, 512, { type: 'image/webp', quality: 0.85 }));
         if (r) submit({ type: 'sticker', meta: { w: r.w, h: r.h } }, { blob: r.blob, name: 'figurinha.webp', saveSticker: true });
-      } else submit({ type: 'sticker', media: id });
+      } else submit({ type: 'sticker', media: s.id, meta: { sound: s.sound || undefined, lottie: s.mime === 'application/was' || undefined } });
       panel.hidden = true;
     }));
     panel.hidden = false;

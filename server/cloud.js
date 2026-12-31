@@ -102,7 +102,7 @@ const read = async (id) => Buffer.from(await (await call(`${API}/${id}?alt=media
 const trash = (id) => call(`${API}/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{"trashed":true}' }).catch((e) => { if (e.status !== 404) throw e; });
 
 /* ---------- conversas ---------- */
-const BASE = ['settings', 'people', 'chats', 'members', 'reactions', 'votes', 'receipts', 'statuses', 'files', 'push_subs'];
+const BASE = ['settings', 'people', 'chats', 'members', 'reactions', 'votes', 'receipts', 'statuses', 'files', 'sounds', 'wa_stickers', 'push_subs'];
 const MONTH = 30 * 86400 * 1000; // o id da mensagem é o segundo * 1000
 const texts = new Map(), media = new Map();
 let dirs = null, loaded = false, baseHash = '', seen = -1;
@@ -208,6 +208,10 @@ export async function ensure(name) {
   })().finally(() => getting.delete(name)));
   return getting.get(name).then(() => true, () => false);
 }
+export const has = (name) => media.has(name) || waiting.has(name);
+export const backlog = () => waiting.size;
+/** Guardada por precaução, sem ninguém olhando: sai do aparelho assim que chegar ao Drive. */
+export const fade = (name) => used.set(name, 0);
 export function drop(name) {
   fs.rmSync(place(name), { force: true });
   if (!on) return;

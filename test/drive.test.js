@@ -67,7 +67,7 @@ test('só conecta ao WhatsApp depois de vincular o Drive', async () => {
 });
 
 test('mensagens e fotos vão para o Drive e nada delas fica no aparelho', async () => {
-  const jpg = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#0a0' } }).jpeg().toBuffer();
+  const jpg = Buffer.from(await sharp({ create: { width: 40, height: 30, channels: 3, background: '#0a0' } }).jpeg().toBuffer());
   await receive(ANA, { image: jpg, caption: 'segredo no aparelho?' });
   await cloud.save();
   assert.equal(live(/^base/).length, 1);
@@ -85,6 +85,15 @@ test('mensagens e fotos vão para o Drive e nada delas fica no aparelho', async 
   assert.equal(fs.statSync(path.join(dir, 'drive.json')).mode & 0o777, 0o600);
   // Volta do Drive quando a tela pede de novo.
   assert.deepEqual((await api('/files/' + m.media.id)).body, jpg);
+});
+
+test('mídia nova vai para o Drive mesmo sem ser aberta, e sai do aparelho', async () => {
+  const n = live(/^m\d+$/).length;
+  await receive(ANA, { image: await sharp({ create: { width: 30, height: 30, channels: 3, background: '#00a' } }).jpeg().toBuffer() });
+  await until(() => live(/^m\d+$/).filter((f) => f.data).length === n + 1);
+  await cloud.save();
+  cloud.tidy();
+  await until(() => { cloud.tidy(); return onDisk().filter((f) => /tmp\/media\/m/.test(f)).length <= 1; });
 });
 
 test('reabrir traz tudo do Drive; falha no Drive não perde nem apaga', async () => {

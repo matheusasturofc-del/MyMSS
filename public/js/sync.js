@@ -5,7 +5,7 @@ import { sounds, toast, uid } from './util.js';
 
 export async function load() {
   const b = await api.get('/bootstrap');
-  Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, maxUpload: b.maxUpload, link: b.link, cloud: b.cloud, drive: b.drive });
+  Object.assign(state, { me: b.me, contacts: b.contacts, statuses: b.statuses, maxUpload: b.maxUpload, link: b.link, cloud: b.cloud, drive: b.drive, archive: b.archive });
   putUsers(b.users);
   const open = state.chats.get(state.chatId);
   state.chats = new Map(b.chats.map((c) => [c.id, c]));

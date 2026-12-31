@@ -1,6 +1,7 @@
-import { h, icon } from './util.js';
+import { attempt, h, icon } from './util.js';
 import { api } from './api.js';
-import { fileUrl } from './util.js';
+import { stickerArt } from './sticker.js';
+import { on } from './store.js';
 
 const SETS = [
   ['😀', '😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙🥲😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳🥸😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈👿💀💩🤡👻👽🤖😺😸😹😻😼😽🙀😿😾🙈🙉🙊'],
@@ -31,14 +32,25 @@ export function emojiPanel(onpick, onsticker) {
   };
   async function stickers() {
     grid.className = 'emoji-grid stickers';
-    grid.replaceChildren(h('p.muted', 'Carregando…'));
+    if (!grid.querySelector('.new-sticker')) grid.replaceChildren(h('p.muted', 'Carregando…'));
     const list = await api.get('/stickers').catch(() => []);
+    if (!grid.classList.contains('stickers')) return;
+    const y = grid.scrollTop;
+    const pick = (s) => h('button', { type: 'button', title: s.sound ? 'Enviar figurinha com som' : 'Enviar figurinha', onclick: () => onsticker(s) }, stickerArt({ file: s.id, lottie: s.mime === 'application/was' }), s.sound && h('span.snd', icon('volume-2', 13)));
+    const [saved, recent] = [list.filter((s) => s.saved), list.filter((s) => !s.saved)];
+    const sync = h('button.link.wide-row', { type: 'button', onclick: async () => { sync.disabled = true; if (!(await attempt(() => api.post('/stickers/sync'), 'Pedido feito. Elas aparecem aqui aos poucos.'))) sync.disabled = false; } }, 'Buscar minhas figurinhas do WhatsApp');
     grid.replaceChildren(
       h('button.new-sticker', { type: 'button', onclick: () => onsticker(null) }, icon('plus'), 'Criar'),
-      ...list.map((s) => h('button', { type: 'button', title: 'Enviar figurinha', onclick: () => onsticker(s.id) }, h('img', { src: fileUrl(s), alt: 'Figurinha', loading: 'lazy' }))),
+      ...saved.map(pick),
+      ...(recent.length ? [h('small.wide-row', 'Usadas há pouco no WhatsApp'), ...recent.map(pick)] : []),
+      sync,
     );
+    grid.scrollTop = y;
   }
+  // Enquanto chegam do WhatsApp, a lista aberta se atualiza sozinha.
+  const off = on('ws:stickers', () => (panel.isConnected ? grid.classList.contains('stickers') && !panel.parentElement.hidden && stickers() : off()));
   tabs.append(...[icon('clock', 18), ...SETS.map((s) => s[0]), ...(onsticker ? [icon('sticker', 18)] : [])].map((t, i) => h('button', { type: 'button', 'aria-label': i === 0 ? 'Recentes' : i > SETS.length ? 'Figurinhas' : 'Categoria ' + i, onclick: () => show(i) }, t)));
   show(recents().length ? 0 : 1);
-  return h('div.emoji-panel', tabs, grid);
+  const panel = h('div.emoji-panel', tabs, grid);
+  return panel;
 }

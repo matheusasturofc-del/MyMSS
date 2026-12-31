@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -8,10 +7,11 @@ import express from 'express';
 import sharp from 'sharp';
 import * as cloud from './cloud.js';
 import { config } from './config.js';
-import { all, get, run } from './db.js';
+import { all, get, run, setSetting } from './db.js';
 import { hub } from './hub.js';
 import { webmToOgg } from './ogg.js';
 import { publicKey, subscribe } from './push.js';
+import * as stickers from './stickers.js';
 import * as st from './store.js';
 import { fail, need, parsePhone, str, token } from './util.js';
 import * as W from './wa.js';
@@ -50,12 +50,14 @@ api.get('/bootstrap', (req, res) => {
   const contacts = st.listContacts();
   const blocked = all('SELECT id FROM people WHERE blocked=1').map((p) => p.id);
   const ids = [...chats.flatMap(st.chatPeople), ...contacts.map((c) => c.userId), ...statuses.flatMap((s) => [s.userId, ...(s.views ?? []).map((v) => v.userId)]), ...blocked, st.myId()];
-  res.json({ me: W.meView(), link: W.link.status, cloud: config.cloud, drive: cloud.problem(), chats, statuses, contacts, users: st.usersView(ids), maxUpload: config.maxUpload });
+  res.json({ me: W.meView(), link: W.link.status, cloud: config.cloud, archive: W.archiveMode(), drive: cloud.problem(), chats, statuses, contacts, users: st.usersView(ids), maxUpload: config.maxUpload });
 });
 
 /* ---------- perfil ---------- */
 const upload = (id) => (/^[\w-]+$/.test(id ?? '') && get('SELECT * FROM files WHERE id=?', id)) || fail(400, 'Envie o arquivo de novo');
-const avatarImage = async (id) => sharp(st.filePath(upload(id).id)).rotate().resize(640, 640, { fit: 'cover' }).jpeg({ quality: 85 }).toBuffer().catch(() => fail(400, 'Foto inválida'));
+// No Android, o sharp devolve memória compartilhada, que a rede não aceita enviar: a cópia resolve.
+const own = (b) => Buffer.from(b);
+const avatarImage = async (id) => sharp(st.filePath(upload(id).id)).rotate().resize(640, 640, { fit: 'cover' }).jpeg({ quality: 85 }).toBuffer().then(own).catch(() => fail(400, 'Foto inválida'));
 async function changePhoto(jid, id, table, row) {
   if (!id) {
     await wa((s) => s.removeProfilePicture(jid));
@@ -178,7 +180,19 @@ api.get('/files/:id', async (req, res) => {
     need(t?.length, 404, 'Sem miniatura');
     return res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': CACHE }).send(Buffer.from(t));
   }
+  if ('sound' in req.query) {
+    const saved = id.startsWith('fig-') && get('SELECT mime FROM sounds WHERE id=?', id);
+    need(saved || (REMOTE.test(id) && id[0] === 'm'), 404, 'Sem som');
+    const s = saved ? { mime: saved.mime, data: (await cloud.ensure(stickers.soundOf(id))) && (await fs.promises.readFile(st.filePath(stickers.soundOf(id)))) } : await W.stickerSound(id);
+    need(s.data && INLINE.test(s.mime.split(';')[0]), 404, 'Sem som');
+    return res.set({ 'Content-Type': s.mime.split(';')[0], 'Cache-Control': CACHE }).send(s.data);
+  }
   const f = await locate(id);
+  if ('lottie' in req.query) {
+    const json = f.mime === stickers.LOTTIE && stickers.animation(await fs.promises.readFile(f.file));
+    need(json, 404, 'Animação não encontrada');
+    return res.set('Cache-Control', CACHE).json(json);
+  }
   const inline = INLINE.test(f.mime) && !('download' in req.query);
   res.set({
     'Content-Type': inline ? f.mime : 'application/octet-stream',
@@ -403,12 +417,12 @@ async function compose(c, b) {
   const viewOnce = b.viewOnce === true || undefined;
   if (b.type === 'image') {
     let img = await fs.promises.readFile(file);
-    if (!['image/jpeg', 'image/png'].includes(f.mime)) img = await sharp(img).rotate().flatten({ background: '#fff' }).jpeg({ quality: 88 }).toBuffer().catch(() => fail(400, 'Imagem inválida'));
+    if (!['image/jpeg', 'image/png'].includes(f.mime)) img = await sharp(img).rotate().flatten({ background: '#fff' }).jpeg({ quality: 88 }).toBuffer().then(own).catch(() => fail(400, 'Imagem inválida'));
     const { width, height } = await sharp(img).metadata().catch(() => fail(400, 'Imagem inválida'));
     return { content: { image: img, ...cap, viewOnce, width, height, mimetype: f.mime === 'image/png' ? f.mime : 'image/jpeg' }, data: img };
   }
   if (b.type === 'video') {
-    const thumb = typeof meta.thumb === 'string' && meta.thumb.length < 60_000 ? await sharp(Buffer.from(meta.thumb, 'base64')).resize(200, 200, { fit: 'inside' }).jpeg({ quality: 60 }).toBuffer().catch(() => null) : null;
+    const thumb = typeof meta.thumb === 'string' && meta.thumb.length < 60_000 ? await sharp(Buffer.from(meta.thumb, 'base64')).resize(200, 200, { fit: 'inside' }).jpeg({ quality: 60 }).toBuffer().then(own).catch(() => null) : null;
     return { content: { video: { url: file }, ...cap, viewOnce, mimetype: 'video/mp4', seconds: Math.round(num(meta.duration, 86400) ?? 0) || undefined, width: num(meta.w, 9999), height: num(meta.h, 9999), jpegThumbnail: thumb ?? undefined }, file };
   }
   if (b.type === 'audio') {
@@ -423,12 +437,14 @@ async function compose(c, b) {
   }
   if (b.type === 'sticker') {
     const data = f.sticker ? await fs.promises.readFile(file) : await toSticker(file);
-    return { content: { sticker: data, width: 512, height: 512 }, data };
+    const s = f.sticker && get('SELECT mime FROM sounds WHERE id=?', f.id);
+    const sound = s && (await cloud.ensure(stickers.soundOf(f.id))) ? await fs.promises.readFile(st.filePath(stickers.soundOf(f.id))) : undefined;
+    return { content: { sticker: data, width: 512, height: 512, ...(sound && { sound }), ...(f.mime === stickers.LOTTIE && { mimetype: f.mime, isLottie: true, isAnimated: true }) }, data };
   }
   if (b.type === 'document') return { content: { document: { url: file }, mimetype: f.mime, fileName: f.name, ...cap }, file };
   return fail(400, 'Tipo de mensagem inválido');
 }
-const toSticker = (file) => sharp(file, { animated: true }).resize(512, 512, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).webp({ quality: 80 }).toBuffer().catch(() => fail(400, 'Imagem inválida'));
+const toSticker = (file) => sharp(file, { animated: true }).resize(512, 512, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).webp({ quality: 80 }).toBuffer().then(own).catch(() => fail(400, 'Imagem inválida'));
 async function keepLocal(id, { data, file }) {
   if (data) await fs.promises.writeFile(st.mediaPath(id), data);
   else if (file) await fs.promises.copyFile(file, st.mediaPath(id));
@@ -584,21 +600,30 @@ api.get('/chats/:id/gallery', (req, res) => {
 });
 
 /* ---------- figurinhas ---------- */
-api.get('/stickers', (req, res) => res.json(all('SELECT id, mime FROM files WHERE sticker=1 ORDER BY created_at DESC')));
+api.get('/stickers', (req, res) => res.json(stickers.list()));
+api.post('/stickers/sync', async (req, res) => { await wa(() => W.syncStickers()); res.json(ok); });
 api.put('/stickers/:id', async (req, res) => {
-  const f = await locate(req.params.id);
-  need(/^image\//.test(f.mime), 400, 'Figurinha inválida');
-  const data = REMOTE.test(req.params.id) || req.params.id.startsWith('fig-') ? await fs.promises.readFile(f.file) : await toSticker(f.file);
-  // O nome vem do conteúdo: a mesma figurinha nunca entra duas vezes.
-  const id = 'fig-' + crypto.createHash('sha256').update(data).digest('hex').slice(0, 32);
+  const { id } = req.params;
+  const f = await locate(id);
+  need(/^image\//.test(f.mime) || f.mime === stickers.LOTTIE, 400, 'Figurinha inválida');
+  const ready = REMOTE.test(id) || id.startsWith('fig-');
+  const data = ready ? await fs.promises.readFile(f.file) : await toSticker(f.file);
   if (req.body?.on) {
-    fs.writeFileSync(st.filePath(id), data);
-    cloud.put(id);
-    run('INSERT OR IGNORE INTO files(id,mime,size,name,sticker,created_at) VALUES(?,?,?,?,1,?)', id, 'image/webp', data.length, 'figurinha.webp', Date.now());
-  } else {
-    run('DELETE FROM files WHERE id=?', id);
-    cloud.drop(id);
-  }
+    const sound = REMOTE.test(id) && id[0] === 'm' ? await W.stickerSound(id).catch(() => null) : null;
+    stickers.keep(data, { mime: ready ? f.mime : 'image/webp', sound });
+  } else stickers.forget(stickers.idFor(data));
+  res.json(ok);
+});
+/** Foto grande de uma pessoa ou grupo. */
+api.get('/photo/:kind/:id', async (req, res) => {
+  const jid = req.params.kind === 'chat' ? st.needChat(req.params.id).jid : st.jidOf(intq(req.params.id));
+  const data = (await W.bigPhoto(jid)) ?? fail(404, 'Sem foto');
+  res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': CACHE }).send(data);
+});
+api.put('/archive', (req, res) => {
+  need(['novas', 'todas', 'nao'].includes(req.body?.mode), 400, 'Opção inválida');
+  setSetting('guardar', req.body.mode);
+  W.archive();
   res.json(ok);
 });
 

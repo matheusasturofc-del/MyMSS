@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { ANA, BIA, GROUP, fake, history, makeSocket, receive } from './fake.js';
+import { ANA, BIA, GROUP, fake, favorite, history, makeSocket, receive } from './fake.js';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 
 const dir = (process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mymss-e2e-')));
@@ -31,8 +31,18 @@ const say = async (p, text) => { await p.getByRole('textbox', { name: 'Mensagem'
 const row = (p, title) => p.locator('.chat-row').filter({ has: p.locator('.line:first-child b', { hasText: title }) });
 const msg = (p, text) => p.locator('.msg', { hasText: text }).last();
 const act = async (p, text, action) => { await msg(p, text).locator('.bubble').click({ button: 'right', position: { x: 6, y: 6 } }); await p.getByRole('menuitem', { name: action, exact: true }).click(); };
-const photo = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#2f7d6b' } }).jpeg().toBuffer();
+const photo = Buffer.from(await sharp({ create: { width: 640, height: 480, channels: 3, background: '#2f7d6b' } }).jpeg().toBuffer());
 
+/** Uma bola que pula, no formato das figurinhas animadas do WhatsApp. */
+function lottieZip() {
+  const k = (t, y) => ({ t, s: [256, y], i: { x: [0.5], y: [1] }, o: { x: [0.5], y: [0] } });
+  const data = Buffer.from(JSON.stringify({ v: '5.7.0', fr: 30, ip: 0, op: 30, w: 512, h: 512, assets: [], layers: [{ ty: 4, ind: 1, ip: 0, op: 30, st: 0, bm: 0, ks: { o: { a: 0, k: 100 }, r: { a: 0, k: 0 }, p: { a: 1, k: [k(0, 150), k(15, 360), { t: 30, s: [256, 150] }] }, a: { a: 0, k: [0, 0] }, s: { a: 0, k: [100, 100] } }, shapes: [{ ty: 'gr', it: [{ ty: 'el', p: { a: 0, k: [0, 0] }, s: { a: 0, k: [220, 220] } }, { ty: 'fl', c: { a: 0, k: [1, 0.4, 0.3, 1] }, o: { a: 0, k: 100 } }, { ty: 'tr', p: { a: 0, k: [0, 0] }, a: { a: 0, k: [0, 0] }, s: { a: 0, k: [100, 100] }, r: { a: 0, k: 0 }, o: { a: 0, k: 100 } }] }] }] }));
+  const n = Buffer.from('animation/animation.json'), local = Buffer.alloc(30), head = Buffer.alloc(46), end = Buffer.alloc(22);
+  local.writeUInt32LE(0x04034b50); local.writeUInt16LE(n.length, 26);
+  head.writeUInt32LE(0x02014b50); head.writeUInt32LE(data.length, 20); head.writeUInt32LE(data.length, 24); head.writeUInt16LE(n.length, 28);
+  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 10); end.writeUInt32LE(30 + n.length + data.length, 16);
+  return Buffer.concat([local, n, data, head, n, end]);
+}
 try {
   const p = await open();
   await step('QR code, conexão e histórico', async () => {
@@ -186,6 +196,33 @@ try {
     await row(m, 'Ana Souza').click();
     await msg(m, 'escrita na queda').waitFor();
     await shot(m, '6-celular');
+  });
+  await step('figurinhas do WhatsApp e animação ao abrir a conversa', async () => {
+    const { deviceScaleFactor, ...phone } = devices['Pixel 7'];
+    const m = await open(phone);
+    // `row` e as conversas: a entrada desliza e termina no lugar.
+    const moves = () => m.evaluate(() => document.getAnimations().map((a) => a.animationName));
+    await row(m, 'Ana Souza').click();
+    assert.ok((await moves()).includes('from-right'));
+    await until(async () => !(await moves()).includes('from-right'));
+    assert.equal(await m.locator('.main').evaluate((e) => e.getBoundingClientRect().x), 0);
+    const art = (c) => sharp(Buffer.from(`<svg width="256" height="256"><circle cx="128" cy="128" r="110" fill="${c}"/><circle cx="90" cy="100" r="14"/><circle cx="166" cy="100" r="14"/><path d="M80 150q48 50 96 0" stroke="#000" stroke-width="10" fill="none"/></svg>`)).webp().toBuffer();
+    await favorite(Buffer.from(await art('#ffcc33')));
+    await favorite(Buffer.from(await art('#66ccff')));
+    await favorite(lottieZip(), { lottie: true });
+    await m.getByRole('button', { name: /emoji/i }).first().click();
+    await m.getByRole('button', { name: 'Figurinhas', exact: true }).click();
+    await m.locator('.stickers .lottie svg').first().waitFor();
+    await until(async () => (await m.locator('.stickers img').count()) >= 2);
+    await shot(m, '7-figurinhas');
+    await m.locator('.stickers button', { has: m.locator('.lottie') }).click();
+    await m.locator('.msg.mine .lottie svg').waitFor();
+    await m.waitForTimeout(400);
+    await shot(m, '8-animada');
+    await m.goBack();
+    assert.ok((await moves()).includes('from-left'));
+    await until(async () => !(await moves()).length);
+    await shot(m, '9-lista');
   });
   assert.deepEqual(errors, []);
   console.log('\nTudo certo.');

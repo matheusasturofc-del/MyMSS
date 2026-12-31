@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS statuses(
   id INTEGER PRIMARY KEY, wid TEXT UNIQUE NOT NULL, user_id INTEGER NOT NULL, participant TEXT, type TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
   bg TEXT, media TEXT, raw BLOB, seen INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, mime TEXT NOT NULL, size INTEGER NOT NULL, name TEXT NOT NULL, sticker INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+-- Som de uma figurinha guardada (id da figurinha) e o que a conta informa sobre as salvas e recentes.
+CREATE TABLE IF NOT EXISTS sounds(id TEXT PRIMARY KEY, mime TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS wa_stickers(k TEXT PRIMARY KEY, info TEXT NOT NULL, kind INTEGER NOT NULL, file TEXT, tries INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 `);
 
 const cache = new Map();

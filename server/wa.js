@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { WAMessageStubType, downloadMediaMessage, isJidGroup, isJidStatusBroadcast, jidNormalizedUser, makeWASocket, normalizeMessageContent, proto, toNumber, useSqliteAuthState } from 'baileys';
+import { WAMessageStubType, downloadContentFromMessage, downloadMediaMessage, isJidGroup, isJidStatusBroadcast, jidNormalizedUser, makeWASocket, normalizeMessageContent, proto, toNumber, useSqliteAuthState } from 'baileys';
 import QRCode from 'qrcode';
 import * as cloud from './cloud.js';
 import { config } from './config.js';
@@ -11,13 +11,15 @@ import { all, get, run, setSetting, setting, tx } from './db.js';
 import { hub } from './hub.js';
 import { pushCall, pushMessage } from './push.js';
 import * as st from './store.js';
-import { isViewOnce, mentions, parseContent, parseStub, pollOf } from './parse.js';
+import { isViewOnce, mentions, parseContent, parseStub, pollOf, unwrap, wrap } from './parse.js';
+import * as stickers from './stickers.js';
 import { ApiError, fail, need, token } from './util.js';
 
 const debug = process.env.DEBUG_WA === '1';
 const quiet = () => {};
+// `trace` é o único lugar em que a biblioteca mostra as figurinhas salvas: ela não tem um evento para isso.
 // Sem registro por padrão: os avisos da biblioteca podem conter trechos de conversas e números.
-const logger = { level: debug ? 'info' : 'silent', child: () => logger, trace: quiet, debug: quiet, info: debug ? console.log : quiet, warn: debug ? console.warn : quiet, error: debug ? console.error : quiet };
+const logger = { level: debug ? 'info' : 'silent', child: () => logger, trace: (x, text) => { if (text === 'processing sync action' && x?.syncAction) try { stickers.onSyncAction(x.syncAction); } catch (e) { console.error('[figurinhas]', e.message); } }, debug: quiet, info: debug ? console.log : quiet, warn: debug ? console.warn : quiet, error: debug ? console.error : quiet };
 
 let makeSocket = makeWASocket;
 let sock = null, auth = null;
@@ -32,6 +34,7 @@ export const setLink = (x) => {
   hub.send('link', { status: link.status, paired: link.paired });
 };
 export const online = () => !!sock && link.status === 'open';
+stickers.use(() => (online() ? sock : null));
 export const wa = () => (online() ? sock : fail(503, 'Sem conexão com o WhatsApp. Tentando reconectar…'));
 
 /** Traduz os erros da biblioteca. 503 = vale tentar de novo. */
@@ -54,6 +57,7 @@ export async function start(factory) {
     auth: auth.state, logger, autoConnect: false, countryCode: 'BR',
     markOnlineOnConnect: false, // senão o celular para de avisar das mensagens novas
     getMessage: async (key) => { const m = st.findMessage(key); return m?.raw ? decode(m.raw).message ?? undefined : undefined; },
+    patchMessageBeforeSending: wrap,
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
   }));
   s.ev.process((events) => {
@@ -162,9 +166,14 @@ async function afterOpen() {
   if (s !== sock) return;
   announceMe();
   wantAvatar('person', st.myId());
-  for (const c of all('SELECT id, type, peer FROM chats ORDER BY (SELECT max(id) FROM messages WHERE chat_id=chats.id) DESC LIMIT 150')) c.type === 'group' ? wantAvatar('group', c.id) : wantAvatar('person', c.peer);
+  wantAll();
   resync();
+  stickers.again().catch(() => {});
+  archive();
+  // Dá tempo de a primeira sincronização terminar; se ela não trouxe figurinhas, pede a lista uma vez.
+  if (!stickers.known()) setTimeout(() => { if (s === sock && !stickers.known()) syncStickers().catch(() => {}); }, 90_000).unref();
 }
+export const syncStickers = () => { wa(); return stickers.resync(auth); };
 
 /* ---------- eu ---------- */
 export function meView() {
@@ -197,6 +206,17 @@ export function wantAvatar(kind, id, force = false) {
   if (!row || (!force && Date.now() - row.checked_at < 3 * 864e5)) return;
   queue.set(kind + id, { kind, id });
   if (!working) drain();
+}
+/** Fotos de todas as conversas e, depois, dos contatos. */
+function wantAll() {
+  for (const c of all('SELECT id, type, peer FROM chats ORDER BY (SELECT max(id) FROM messages WHERE chat_id=chats.id) DESC LIMIT 300')) c.type === 'group' ? wantAvatar('group', c.id) : wantAvatar('person', c.peer);
+  for (const p of all('SELECT id FROM people WHERE contact_name IS NOT NULL AND checked_at=0 LIMIT 500')) wantAvatar('person', p.id);
+}
+/** Foto grande, buscada só na hora de ver. */
+export async function bigPhoto(jid) {
+  const url = await wa().profilePictureUrl(jid, 'image', 15_000).catch(() => null);
+  const r = url && (await fetch(url, { signal: AbortSignal.timeout(20_000) }));
+  return r?.ok ? Buffer.from(await r.arrayBuffer()) : null;
 }
 async function drain() {
   working = true;
@@ -281,6 +301,7 @@ function replyOf(ctx) {
 
 /** Guarda uma mensagem. Devolve {id, fresh} ou null quando não há o que mostrar. */
 export function ingest(msg, { history = false, clientId = null } = {}) {
+  msg = { ...msg, message: unwrap(msg.message) };
   const { key } = msg;
   if (!key?.id || !key.remoteJid) return null;
   if (isJidStatusBroadcast(key.remoteJid)) return ingestStatus(msg);
@@ -489,6 +510,8 @@ function handle(ev) {
     for (let i = 0; i < msgs.length; i += 500) tx(() => { for (const m of msgs.slice(i, i + 500)) try { ingest(m, { history: true }); } catch (e) { console.error('[histórico]', e.message); } });
     hub.send('history', { progress: hist.progress ?? null });
     resync();
+    // Na primeira conexão as conversas chegam só agora: as fotos delas são pedidas aqui.
+    if (online()) { wantAll(); archive(); }
   }
   const people = [...(ev['contacts.upsert'] ?? []), ...(ev['contacts.update'] ?? [])];
   if (people.length) {
@@ -525,8 +548,9 @@ function handle(ev) {
   const up = ev['messages.upsert'];
   if (up) {
     const list = [];
-    for (const m of up.messages) { const r = ingest(m, { clientId: sending.get(m.key?.id) ?? null }); if (r && !r.status && (r.fresh || r.chatId)) list.push(r); }
+    for (const m of up.messages) { stickers.onPeerResponse(m.message); const r = ingest(m, { clientId: sending.get(m.key?.id) ?? null }); if (r && !r.status && (r.fresh || r.chatId)) list.push(r); }
     announceIngested(list, up.type === 'notify');
+    archive();
   }
   for (const u of ev['messages.update'] ?? []) updateMessage(u);
   for (const { key, reaction } of ev['messages.reaction'] ?? []) {
@@ -609,20 +633,50 @@ export async function deliver(c, content, options = {}, clientId = token()) {
   }
 }
 
-/* ---------- mídia: baixada só quando a tela pede ---------- */
+/* ---------- guardar as mídias no Drive antes que o WhatsApp as apague ---------- */
+// 'novas' (padrão): o que chega a partir de agora; 'todas': também as antigas; 'nao': só o que for aberto.
+export const archiveMode = () => setting('guardar') ?? 'novas';
+const lost = new Set();
+let archiving = false, more = false;
+export async function archive() {
+  if (!config.cloud || archiveMode() === 'nao' || !online()) return;
+  if (archiving) { more = true; return; }
+  more = false;
+  if (!setting('guardar_desde')) setSetting('guardar_desde', String(Date.now() - 864e5));
+  archiving = true;
+  try {
+    for (let before = Number.MAX_SAFE_INTEGER; online() && archiveMode() !== 'nao';) {
+      const since = archiveMode() === 'todas' ? 0 : Number(setting('guardar_desde'));
+      const rows = all("SELECT id, media FROM messages WHERE media IS NOT NULL AND view_once=0 AND deleted=0 AND id<? AND id>=? ORDER BY id DESC LIMIT 200", before, since);
+      if (!rows.length) break;
+      before = rows.at(-1).id;
+      for (const m of rows) {
+        const name = 'm' + m.id;
+        if (!online() || cloud.has(name) || lost.has(name) || JSON.parse(m.media).size > config.maxUpload) continue;
+        while (cloud.backlog() > 3 && online()) await new Promise((r) => setTimeout(r, 2000));
+        const seen = fs.existsSync(st.mediaPath(name));
+        await ensureMedia(name, true).then(() => seen || cloud.fade(name), () => lost.add(name));
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+  } finally { archiving = false; }
+  if (more && online()) return archive();
+}
+
+/* ---------- mídia: baixada quando a tela pede ---------- */
 const loading = new Map();
-export function ensureMedia(id) {
+export function ensureMedia(id, quiet = false) {
   const file = st.mediaPath(id);
   if (fs.existsSync(file)) return cloud.ensure(id).then(() => file);
-  if (!loading.has(id)) loading.set(id, cloud.ensure(id).then((has) => (has ? file : download(id, file))).finally(() => loading.delete(id)));
+  if (!loading.has(id)) loading.set(id, cloud.ensure(id).then((has) => (has ? file : download(id, file, quiet))).finally(() => loading.delete(id)));
   return loading.get(id);
 }
 export const rawOf = (id) => get(`SELECT raw FROM ${id[0] === 's' ? 'statuses' : 'messages'} WHERE id=?`, Number(id.slice(1)))?.raw;
-async function download(id, file) {
+async function download(id, file, quiet) {
   const raw = rawOf(id) ?? fail(404, 'Arquivo não encontrado');
   const tmp = `${file}.${token(6)}.tmp`;
   try {
-    const stream = await downloadMediaMessage(decode(raw), 'stream', {}, { logger, reuploadRequest: (m) => wa().updateMediaMessage(m) });
+    const stream = await downloadMediaMessage(decode(raw), 'stream', {}, { logger, reuploadRequest: (m) => (quiet ? fail(404, 'Venceu') : wa().updateMediaMessage(m)) });
     await pipeline(stream, fs.createWriteStream(tmp));
     fs.renameSync(tmp, file);
     cloud.put(id);
@@ -632,4 +686,11 @@ async function download(id, file) {
     if (debug) console.warn(e);
     fail(404, 'Este arquivo não está mais disponível no WhatsApp. Veja no celular.');
   }
+}
+/** Som que acompanha uma figurinha recebida ou enviada. */
+export async function stickerSound(id) {
+  const x = normalizeMessageContent(decode(rawOf(id) ?? fail(404, 'Sem som')).message)?.stickerMessage?.audioMessage ?? fail(404, 'Sem som');
+  const out = [];
+  try { for await (const b of await downloadContentFromMessage(x, 'audio')) out.push(b); } catch { fail(404, 'O som não está mais disponível no WhatsApp'); }
+  return { data: Buffer.concat(out), mime: x.mimetype || 'audio/ogg' };
 }
